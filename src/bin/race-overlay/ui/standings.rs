@@ -24,12 +24,14 @@ use std::sync::Arc;
 use egui::{Color32, Rect, RichText, Rounding, Ui};
 use iracing_telem::flags::TrackLocation;
 
+mod broadcast;
+
 use super::theme;
 use super::{
-    ACCENT, BLOCK_ROUNDING, Metrics, PLAYER_PLATE, PLAYER_ROW_FILL, POSITION_PLATE, TABLE_CARD_ROUNDING, WIND,
-    card_frame, class_accent, class_color, flags, format_clock, format_irating, format_lap_time,
-    format_minutes_seconds, format_session_length, icons, lap_text, logos, margin, paint_hatch, paint_text, readout,
-    row_stripe, table_card_rounding, text_primary, text_secondary, text_tertiary, text_width, tint,
+    ACCENT, BLOCK_ROUNDING, Metrics, TABLE_CARD_ROUNDING, WIND, card_frame, class_accent, class_color, flags,
+    format_clock, format_irating, format_lap_time, format_minutes_seconds, format_session_length, icons, lap_text,
+    logos, margin, paint_hatch, paint_text, readout, row_stripe, table_card_rounding, text_primary, text_secondary,
+    text_tertiary, text_width, tint,
 };
 use crate::config::{EnduranceMode, StandingsConfig, StandingsGapMode};
 use crate::telemetry::snapshot::{
@@ -138,11 +140,14 @@ const GUTTER_WIDTH: f32 = 32.0;
 /// Standings is the tallest panel on screen, and at the shared opacity it
 /// reads as a wall rather than an overlay.
 const STANDINGS_BG: Color32 = Color32::from_rgba_premultiplied(17, 19, 23, 218);
-/// The timing band's lifted fill, faded by the same step as [`STANDINGS_BG`]
-/// so the bands keep their contrast with each other; and the strategy band's,
-/// lifted the same step again.
-const STANDINGS_TILE_BG: Color32 = Color32::from_rgba_premultiplied(22, 24, 29, 222);
-const STANDINGS_STRATEGY_BG: Color32 = Color32::from_rgba_premultiplied(27, 29, 35, 226);
+/// Opaque inner bands keep timing and strategy colours consistent across
+/// the row stripes and changing scenery behind the overlay.
+fn standings_tile_bg() -> Color32 {
+    theme::colours().timing
+}
+fn standings_strategy_bg() -> Color32 {
+    theme::colours().strategy
+}
 
 /// Fixed row heights. These are what keep the three columns in lockstep, so
 /// they must not depend on a row's content.
@@ -186,7 +191,7 @@ const COLUMN_LABEL_SIZE: f32 = 14.0;
 /// number that changes every second.
 const SPECTATING_SIZE: f32 = 14.0;
 const TAG_SIZE: f32 = 13.0;
-const RATING_SIZE: f32 = 14.0;
+const RATING_SIZE: f32 = 17.0;
 
 /// The manufacturer's mark at the end of each row. Square, because every
 /// mark on disk is, and capped by [`ROW_HEIGHT`] with a few points to spare.
@@ -466,6 +471,28 @@ pub fn draw(
         grid: snapshot.relative_meta.grid,
     };
 
+    let columns = ColumnsSpec {
+        class_count,
+        show_endurance,
+        show_summary,
+        show_tyres,
+        show_position_change,
+        player_avg_stint_laps: player.and_then(|p| p.avg_stint_laps),
+        show_stint_laps: config.show_stint_laps,
+        show_flags: options.show_flags,
+        show_off_tracks: options.show_off_tracks,
+        name_width: name_width(config),
+        timing_order: timing_order(&config.column_order),
+        gap: resolved_gap_mode(ui, config),
+        watching,
+        spectator_full,
+        full_rows: config.full_rows.clamp(*FULL_ROWS_RANGE.start(), *FULL_ROWS_RANGE.end()),
+        snapshot,
+    };
+    if super::broadcast::active() {
+        return broadcast::draw(ui, metrics, &rows, &meta, columns);
+    }
+
     let clicks = ui
         .horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -484,24 +511,7 @@ pub fn draw(
                             &rows,
                             &tumble,
                             &meta,
-                            ColumnsSpec {
-                                class_count,
-                                show_endurance,
-                                show_summary,
-                                show_tyres,
-                                show_position_change,
-                                player_avg_stint_laps: player.and_then(|p| p.avg_stint_laps),
-                                show_stint_laps: config.show_stint_laps,
-                                show_flags: options.show_flags,
-                                show_off_tracks: options.show_off_tracks,
-                                name_width: name_width(config),
-                                timing_order: timing_order(&config.column_order),
-                                gap: resolved_gap_mode(ui, config),
-                                watching,
-                                spectator_full,
-                                full_rows: config.full_rows.clamp(*FULL_ROWS_RANGE.start(), *FULL_ROWS_RANGE.end()),
-                                snapshot,
-                            },
+                            columns,
                         );
                         if show_summary {
                             let (band, _response) = ui.allocate_exact_size(
@@ -711,7 +721,7 @@ fn draw_columns(
             ColumnSpec {
                 metrics,
                 width: timing_width(show_tyres),
-                fill: Some(STANDINGS_TILE_BG),
+                fill: Some(standings_tile_bg()),
                 side: timing_side,
                 at_card_bottom,
                 grooved: true,
@@ -731,7 +741,7 @@ fn draw_columns(
                 ColumnSpec {
                     metrics,
                     width: ENDURANCE_WIDTH,
-                    fill: Some(STANDINGS_STRATEGY_BG),
+                    fill: Some(standings_strategy_bg()),
                     side: Side::Right,
                     at_card_bottom,
                     grooved: true,
@@ -806,7 +816,7 @@ fn draw_scrollable_columns(
             ColumnSpec {
                 metrics,
                 width: timing_width(show_tyres),
-                fill: Some(STANDINGS_TILE_BG),
+                fill: Some(standings_tile_bg()),
                 side: timing_side,
                 at_card_bottom: false,
                 grooved: true,
@@ -821,7 +831,7 @@ fn draw_scrollable_columns(
                 ColumnSpec {
                     metrics,
                     width: ENDURANCE_WIDTH,
-                    fill: Some(STANDINGS_STRATEGY_BG),
+                    fill: Some(standings_strategy_bg()),
                     side: Side::Right,
                     at_card_bottom: false,
                     grooved: true,
@@ -878,7 +888,7 @@ fn draw_scrollable_columns(
                         ColumnSpec {
                             metrics,
                             width: timing_width(show_tyres),
-                            fill: Some(STANDINGS_TILE_BG),
+                            fill: Some(standings_tile_bg()),
                             side: timing_side,
                             at_card_bottom: false,
                             grooved: true,
@@ -895,7 +905,7 @@ fn draw_scrollable_columns(
                             ColumnSpec {
                                 metrics,
                                 width: ENDURANCE_WIDTH,
-                                fill: Some(STANDINGS_STRATEGY_BG),
+                                fill: Some(standings_strategy_bg()),
                                 side: Side::Right,
                                 at_card_bottom: false,
                                 grooved: true,
@@ -1520,7 +1530,7 @@ fn draw_driver_row(
     let change_slot = if show_position_change { CHANGE_SLOT } else { 0.0 };
 
     if entry.is_focus {
-        ui.painter().rect_filled(rect, style.rounding, PLAYER_ROW_FILL);
+        ui.painter().rect_filled(rect, style.rounding, theme::colours().player_row);
     } else if let Some(stripe) = row_stripe(style.odd) {
         ui.painter().rect_filled(rect, style.rounding, stripe);
     }
@@ -1533,7 +1543,7 @@ fn draw_driver_row(
     // the position-change tick and read as one more floating mark. Only with
     // a second class to tell this one from: a single-class field has nothing
     // to say here.
-    let plate_fill = if entry.is_focus { PLAYER_PLATE } else { POSITION_PLATE };
+    let plate_fill = if entry.is_focus { theme::colours().player_plate } else { theme::colours().position_plate };
     let edge = (class_count > 1).then(|| (metrics.px(CLASS_EDGE), color));
     super::paint_position_plate(ui, rect, plate_width, style.rounding, plate_fill, edge);
 
@@ -1605,17 +1615,29 @@ fn draw_driver_row(
         if entry.is_focus { label.strong() } else { label }
     });
     paint_text(ui, egui::pos2(name_x, middle), egui::Align2::LEFT_CENTER, name);
-    ui.painter().rect_filled(pill, metrics.px(6.0), Color32::from_white_alpha(if dimmed { 3 } else { 7 }));
+    ui.painter().rect_filled(
+        pill,
+        metrics.px(2.0),
+        theme::with_alpha(theme::colours().rating, if dimmed { 185 } else { 255 }),
+    );
+    if theme::visual_theme() == theme::VisualTheme::Normal {
+        ui.painter().rect_stroke(
+            pill,
+            metrics.px(2.0),
+            egui::Stroke::new(metrics.px(1.5), tint(super::parse_hex_color(&entry.license_color), if dimmed { 140 } else { 255 })),
+        );
+    }
     let (rating_rect, strength_rect) = team_strength_layout(pill, metrics);
+    let has_strength = entry.team_driver_strength.as_ref().is_some_and(shows_team_strength);
     paint_text(
         ui,
-        rating_rect.center(),
+        if has_strength { rating_rect.center() } else { pill.center() },
         egui::Align2::CENTER_CENTER,
-        RichText::new(format_irating(entry.irating)).monospace().size(metrics.px(RATING_SIZE)).color(if dimmed {
-            text_tertiary()
-        } else {
-            text_secondary()
-        }),
+        RichText::new(format_irating(entry.irating))
+            .monospace()
+            .size(metrics.px(if has_strength { RATING_SIZE - 1.0 } else { RATING_SIZE }))
+            .strong()
+            .color(theme::colours().rating_text),
     );
     draw_team_strength(ui, metrics, strength_rect, pill, entry, dimmed);
 
@@ -1658,11 +1680,16 @@ fn draw_team_strength(
             ui,
             rect.center(),
             egui::Align2::CENTER_CENTER,
-            RichText::new("=").monospace().size(metrics.px(TEAM_STRENGTH_ICON_SIZE)).color(text_tertiary()),
+            RichText::new("=")
+                .monospace()
+                .size(metrics.px(TEAM_STRENGTH_ICON_SIZE))
+                .color(if super::broadcast::active() { text_secondary() } else { theme::colours().rating_text }),
         );
     } else {
         let glyph = if strength.chevrons > 0 { "▲" } else { "▼" };
-        let ink = if strength.chevrons > 0 { theme::signal() } else { theme::alert() };
+        let ink = if super::broadcast::active() {
+            if strength.chevrons > 0 { theme::signal() } else { theme::alert() }
+        } else if strength.chevrons > 0 { theme::colours().rating_gain } else { theme::colours().rating_loss };
         let count = chevrons.len();
         for (index, _) in chevrons.iter().enumerate() {
             #[expect(clippy::cast_precision_loss, reason = "a chevron stack has at most three marks")]
@@ -1837,20 +1864,14 @@ fn draw_right_row(
     let dimmed = is_dimmed(entry);
     let middle = rect.center().y;
 
-    if entry.is_focus {
-        ui.painter().rect_filled(rect, style.rounding, PLAYER_ROW_FILL);
-    } else if let Some(stripe) = row_stripe(style.odd) {
+    if entry.is_focus && !super::broadcast::active() {
+        ui.painter().rect_filled(rect, style.rounding, theme::colours().player_row);
+    } else if let Some(stripe) = row_stripe(style.odd).filter(|_| !super::broadcast::active()) {
         ui.painter().rect_filled(rect, style.rounding, stripe);
     }
 
     let columns = timing_columns(metrics, rect, order);
-    let text_color = if entry.is_focus {
-        Color32::WHITE
-    } else if dimmed {
-        text_tertiary()
-    } else {
-        text_primary()
-    };
+    let text_color = if dimmed && !entry.is_focus { text_tertiary() } else { theme::colours().timing_text };
 
     // A confirmed tow replaces the gap with the sim's remaining tow time,
     // in the same caution colour as its gutter chip.
@@ -1871,7 +1892,7 @@ fn draw_right_row(
 
     // The fastest lap receives a soft inset tint. Its semantic accent is
     // repeated by the stopwatch in the gutter.
-    let lap_color = if entry.is_focus || dimmed { text_color } else { text_secondary() };
+    let lap_color = text_color;
     let fastest_text = format_lap_time(entry.best_lap_secs);
     if entry.is_class_fastest {
         let cell = Rect::from_min_max(
@@ -1986,9 +2007,9 @@ fn draw_strategy_row(
     let dimmed = is_dimmed(entry);
     let middle = rect.center().y;
 
-    if entry.is_focus {
-        ui.painter().rect_filled(rect, style.rounding, PLAYER_ROW_FILL);
-    } else if let Some(stripe) = row_stripe(style.odd) {
+    if entry.is_focus && !super::broadcast::active() {
+        ui.painter().rect_filled(rect, style.rounding, theme::colours().player_row);
+    } else if let Some(stripe) = row_stripe(style.odd).filter(|_| !super::broadcast::active()) {
         ui.painter().rect_filled(rect, style.rounding, stripe);
     }
 
@@ -2493,6 +2514,8 @@ mod tests {
             class_position,
             car_idx: 0,
             driver_name: Arc::from("Test Driver"),
+            car_number: Arc::from("42"),
+            license_color: Arc::from("0x00AAFF"),
             car_screen_name: Arc::from("Audi R8 LMS GT3"),
             irating: 2500,
             team_driver_strength: None,

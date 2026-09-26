@@ -1259,6 +1259,7 @@ impl EguiOverlay for OverlayApp {
         // Every widget reads the theme while drawing, so it is published once
         // here rather than threaded through every draw call — see `ui::theme`.
         crate::ui::theme::apply(crate::ui::theme::Theme::Panel);
+        crate::ui::theme::apply_visual_theme(self.config.visual_theme);
 
         if !self.sized {
             let size = primary_monitor_size(glfw_backend);

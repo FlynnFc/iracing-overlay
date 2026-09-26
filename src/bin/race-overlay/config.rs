@@ -51,6 +51,9 @@ const CONFIG_LOCK_WAIT_MS: u32 = 250;
 /// structural changes; see [`Self::save_changes`].
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct OverlayConfig {
+    /// Panel or broadcast presentation, without changing saved placement.
+    #[serde(default, alias = "colour_theme")]
+    pub visual_theme: crate::ui::theme::VisualTheme,
     /// Settings for the Relative widget.
     #[serde(default)]
     pub relative: RelativeConfig,
@@ -440,6 +443,7 @@ impl BindsConfig {
 impl Default for OverlayConfig {
     fn default() -> Self {
         Self {
+            visual_theme: crate::ui::theme::VisualTheme::default(),
             relative: RelativeConfig::default(),
             standings: StandingsConfig::default(),
             radar: RadarConfig::default(),
@@ -1634,6 +1638,29 @@ mod tests {
         for scale in [cfg.relative.scale, cfg.standings.scale, cfg.radar.scale, cfg.faster_class.scale] {
             assert!((scale - 1.0).abs() < f32::EPSILON);
         }
+    }
+
+    #[test]
+    #[expect(clippy::float_cmp, reason = "saved layout coordinates must round-trip exactly")]
+    fn visual_themes_round_trip_without_changing_saved_layouts() {
+        for theme in crate::ui::theme::VisualTheme::ALL {
+            let mut cfg = OverlayConfig { visual_theme: theme, ..OverlayConfig::default() };
+            cfg.relative.pos = [73.0, 211.0];
+            cfg.standings.scale = 0.8;
+            let text = toml::to_string(&cfg).expect("serialize colour theme");
+            let parsed = OverlayConfig::parse(&text).expect("load colour theme");
+            assert_eq!(parsed.visual_theme, theme);
+            assert_eq!(parsed.relative.pos, cfg.relative.pos);
+            assert!((parsed.standings.scale - cfg.standings.scale).abs() < f32::EPSILON);
+        }
+        let old = OverlayConfig::parse("theme = 'instrument'\n[relative]\npos = [73.0, 211.0]\n")
+            .expect("legacy geometry theme remains ignored");
+        assert_eq!(old.visual_theme, crate::ui::theme::VisualTheme::Normal);
+        assert_eq!(old.relative.pos, [73.0, 211.0]);
+        let future = OverlayConfig::parse("visual_theme = 'future-theme'\n[relative]\npos = [73.0, 211.0]\n")
+            .expect("unknown visual theme retains other settings");
+        assert_eq!(future.visual_theme, crate::ui::theme::VisualTheme::Normal);
+        assert_eq!(future.relative.pos, [73.0, 211.0]);
     }
 
     #[test]

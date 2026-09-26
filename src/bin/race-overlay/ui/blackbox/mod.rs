@@ -28,6 +28,7 @@
 //! Nothing here renders local intent: see [`crate::telemetry::pit`].
 
 mod fuel_service;
+mod broadcast;
 pub mod pages;
 mod stints;
 
@@ -36,8 +37,8 @@ use std::time::{Duration, Instant};
 use egui::{Color32, Rect, RichText, Stroke, Ui};
 
 use super::{
-    ALERT, CAUTION, Metrics, PANEL_BG, PLAYER_ROW, card_frame, card_rounding, margin, paint_text, row_stripe,
-    text_primary, text_secondary, text_tertiary, text_width,
+    Metrics, PANEL_BG, PLAYER_ROW, card_frame, card_rounding, margin, paint_text, row_stripe, text_primary,
+    text_secondary, text_tertiary, text_width,
 };
 use crate::config::RelativeConfig;
 use crate::input::Action;
@@ -98,28 +99,26 @@ const LABEL_FRACTION: f32 = 0.47;
 const CHECK: Color32 = Color32::from_rgb(0x2E, 0x7C, 0xE8);
 
 /// The same graphite surface as the timing panels, with lifted controls.
-const PAGE_SURFACE: Color32 = Color32::from_rgba_premultiplied(17, 19, 23, 218);
-const CONTROL_SURFACE: Color32 = Color32::from_rgb(35, 39, 47);
-/// A warm surface and amber edge retain the meaning of an armed service
-/// without turning every tyre and switch into a solid warning-coloured tile.
-const ARMED_SURFACE: Color32 = Color32::from_rgb(48, 39, 27);
-const ARMED_EDGE: Color32 = Color32::from_rgb(139, 104, 51);
+fn page_surface() -> Color32 {
+    theme::with_alpha(theme::colours().panel, 218)
+}
 
+/// The active palette's editable-control surface.
 fn control_surface() -> Color32 {
-    if theme::is_instrument() { super::CONTROL_PLATE } else { CONTROL_SURFACE }
+    theme::colours().control
 }
 
 fn cursor_fill() -> Color32 {
-    if theme::is_instrument() { PLAYER_ROW } else { super::PLAYER_ROW_FILL }
+    if theme::is_instrument() { PLAYER_ROW } else { theme::colours().player_row }
 }
 
 fn cursor_ink() -> Color32 {
-    if theme::is_instrument() { PLAYER_ROW } else { super::PLAYER_PLATE }
+    if theme::is_instrument() { PLAYER_ROW } else { theme::colours().player_plate }
 }
 
 fn paint_armed_edge(ui: &Ui, metrics: Metrics, rect: Rect, rounding: f32, armed: bool) {
     if armed && !theme::is_instrument() {
-        ui.painter().rect_stroke(rect, rounding, Stroke::new(metrics.px(1.0), ARMED_EDGE));
+        ui.painter().rect_stroke(rect, rounding, Stroke::new(metrics.px(1.0), theme::colours().armed_edge));
     }
 }
 
@@ -140,7 +139,7 @@ const TYRE_COLUMN_INSET: f32 = 112.0;
 /// The two axles, in pixels down from the grid's top.
 const FRONT_AXLE_Y: f32 = 90.0;
 const REAR_AXLE_Y: f32 = 250.0;
-const TYRE_ROUNDING: f32 = 16.0;
+const TYRE_ROUNDING: f32 = 4.0;
 /// The chassis under the wheels: two axles and the spine between them.
 ///
 /// This was a rounded outline around the whole middle of the grid, which is
@@ -234,7 +233,7 @@ const FUEL_TOP_PAD: f32 = 10.0;
 const FUEL_HEAD_HEIGHT: f32 = 26.0;
 /// The tank itself and the figures written inside its segments.
 const TANK_HEIGHT: f32 = 56.0;
-const TANK_ROUNDING: f32 = 8.0;
+const TANK_ROUNDING: f32 = 3.0;
 const TANK_VALUE_SIZE: f32 = 30.0;
 const TANK_VALUE_PAD: f32 = 16.0;
 /// The finish flag: a tab over the tank at the litres the race needs, with
@@ -253,7 +252,7 @@ const FUEL_FIGURE_GAP: f32 = 40.0;
 /// Other pit services: tearoff, fast repair and Auto Fuel, lit or not.
 const ARM_STRIP_HEIGHT: f32 = 56.0;
 const ARM_TILE_GAP: f32 = 10.0;
-const ARM_TILE_ROUNDING: f32 = 6.0;
+const ARM_TILE_ROUNDING: f32 = 3.0;
 const ARM_TILE_TEXT_SIZE: f32 = 14.0;
 /// The note under a tile's label: the fast-repair count, Auto Fuel's margin.
 const ARM_TILE_NOTE_SIZE: f32 = 11.0;
@@ -264,7 +263,7 @@ const ARM_TILE_NOTE_LIFT: f32 = 7.0;
 const TILE_STRIP_HEIGHT: f32 = 120.0;
 const TILE_STRIP_PAD: f32 = 12.0;
 const TILE_GAP: f32 = 10.0;
-const TILE_ROUNDING: f32 = 12.0;
+const TILE_ROUNDING: f32 = 4.0;
 const TILE_PAD_X: f32 = 14.0;
 const TILE_VALUE_Y: f32 = 34.0;
 const TILE_VALUE_SIZE: f32 = 34.0;
@@ -280,7 +279,7 @@ const ALL_FOUR_SIZE: (f32, f32) = (150.0, 40.0);
 const ALL_FOUR_TEXT_SIZE: f32 = 16.0;
 
 /// A control plate's corner radius, on its leading edge only.
-const PLATE_ROUNDING: f32 = 6.0;
+const PLATE_ROUNDING: f32 = 3.0;
 /// How far a control plate stops short of the row's right edge, and how far it
 /// is inset from the row's top and bottom.
 const PLATE_RIGHT_INSET: f32 = 16.0;
@@ -1406,9 +1405,9 @@ impl BlackBoxStatus {
     fn plate(self) -> Option<(&'static str, Color32)> {
         match self {
             Self::None => None,
-            Self::Caution => Some(("CAUTION", CAUTION)),
+            Self::Caution => Some(("CAUTION", theme::caution())),
             Self::LastLap => Some(("LAST LAP", Color32::WHITE)),
-            Self::Box => Some(("BOX BOX", ALERT)),
+            Self::Box => Some(("BOX BOX", theme::alert())),
             Self::Finish => Some(("FINISH", Color32::WHITE)),
         }
     }
@@ -1538,7 +1537,7 @@ pub fn draw(
     let controls = &layout.controls;
     state.settle_cursor(controls);
     let cursor = state.cursor;
-    let fill = if theme::is_instrument() { PANEL_BG } else { PAGE_SURFACE };
+    let fill = if theme::is_instrument() { PANEL_BG } else { page_surface() };
     let card = card_frame(metrics, fill, margin(metrics, 0.0, 0.0), card_rounding(metrics)).show(ui, |ui| {
         ui.vertical(|ui| {
             ui.set_width(metrics.px(super::relative::outer_width(config)));
@@ -1548,7 +1547,9 @@ pub fn draw(
                 draw_footer(ui, metrics, page.footer());
                 return;
             }
-            match &layout.shape {
+            if super::broadcast::active() {
+                broadcast::body(ui, metrics, layout, cursor, &mut clicks);
+            } else { match &layout.shape {
                 Shape::Rows => draw_rows(ui, metrics, controls, cursor, &mut clicks),
                 Shape::Stints(view) => stints::draw(ui, metrics, view),
                 Shape::Corners { readouts, bars, wear_threshold_pct, .. } => {
@@ -1564,7 +1565,7 @@ pub fn draw(
                 Shape::Fuel { gauge, fast_repairs, margin_laps } => {
                     draw_fuel(ui, metrics, controls, cursor, *gauge, fast_repairs, *margin_laps, &mut clicks);
                 }
-            }
+            } }
             // The compound rides on the Tires footer: it is a fact about the
             // next stop the sim's own black box set, and it belongs with the
             // note saying when the page applies.
@@ -1631,6 +1632,10 @@ pub struct Rail {
 /// white locator beneath it; inactive labels remain readable without a fill.
 /// Instrument retains its inverted paper tab.
 pub fn draw_rail(ui: &mut Ui, metrics: Metrics, rail: Rail, clicks: &mut Vec<Click>) {
+    if super::broadcast::active() {
+        broadcast::rail(ui, metrics, rail, clicks);
+        return;
+    }
     let (band, _response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), metrics.px(RAIL_HEIGHT)), egui::Sense::hover());
     let painter = ui.painter().with_clip_rect(band);
@@ -1662,7 +1667,7 @@ pub fn draw_rail(ui: &mut Ui, metrics: Metrics, rail: Rail, clicks: &mut Vec<Cli
         let (tab_fill, ink) = if lit && instrument {
             (text_primary(), Color32::from_black_alpha(230))
         } else if lit {
-            (Color32::from_white_alpha(12), text_primary())
+            (theme::colours().selected_tab, theme::colours().selected_tab_text)
         } else if hovered {
             (Color32::from_white_alpha(14 + HOVER_ALPHA), text_secondary())
         } else if instrument {
@@ -1676,7 +1681,7 @@ pub fn draw_rail(ui: &mut Ui, metrics: Metrics, rail: Rail, clicks: &mut Vec<Cli
                 egui::pos2(tab.center().x, band.bottom() - metrics.px(1.0)),
                 metrics.vec2(14.0, 2.0),
             );
-            painter.rect_filled(locator, metrics.px(1.0), super::PLAYER_PLATE);
+            painter.rect_filled(locator, metrics.px(1.0), theme::colours().player_plate);
         }
         let label = RichText::new(page.tab_label()).size(metrics.px(RAIL_LABEL_SIZE)).strong().color(ink);
         let galley = egui::WidgetText::from(label).into_galley(
@@ -1802,7 +1807,7 @@ fn draw_control_group(ui: &mut Ui, metrics: Metrics, rows: &[Row], cursor: usize
             let (band, _) =
                 ui.allocate_exact_size(egui::vec2(ui.available_width(), metrics.px(104.0)), egui::Sense::hover());
             let group = band.shrink2(metrics.vec2(FUEL_SIDE_MARGIN, 0.0));
-            ui.painter().rect_filled(group, metrics.px(10.0), CONTROL_SURFACE);
+            ui.painter().rect_filled(group, metrics.px(10.0), theme::colours().control);
             let inner = group.shrink(metrics.px(6.0));
             for (slot, &index) in indices.iter().enumerate() {
                 let cell = grouped_control_cell(inner, slot, indices.len(), metrics.px(6.0));
@@ -1867,7 +1872,7 @@ fn draw_group_toggle(
         Rect::from_center_size(egui::pos2(row.center().x, row.bottom() - metrics.px(33.0)), metrics.vec2(76.0, 32.0));
     let colour = if control == Control::BoxBox { theme::alert() } else { theme::caution() };
     let hovered = hit(ui, row, ("group-toggle", index), clicks, Click::Control { index, action: Action::Toggle });
-    ui.painter().rect_filled(rect, metrics.px(16.0), if checked { ARMED_SURFACE } else { PAGE_SURFACE });
+    ui.painter().rect_filled(rect, metrics.px(16.0), if checked { theme::colours().armed } else { page_surface() });
     if checked {
         ui.painter().rect_stroke(rect, metrics.px(16.0), Stroke::new(metrics.px(1.0), colour));
     }
@@ -1903,7 +1908,7 @@ fn grouped_step_regions(rect: Rect, metrics: Metrics) -> [Rect; 3] {
 }
 
 fn draw_group_stepper(ui: &Ui, metrics: Metrics, rect: Rect, control: Control, index: usize, clicks: &mut Vec<Click>) {
-    ui.painter().rect_filled(rect, metrics.px(6.0), PAGE_SURFACE);
+    ui.painter().rect_filled(rect, metrics.px(6.0), page_surface());
     let [minus, middle, plus] = grouped_step_regions(rect, metrics);
     for (button, glyph, action) in [(minus, "\u{2212}", Action::Decrement), (plus, "+", Action::Increment)] {
         if hit(ui, button, ("group-step", index, glyph), clicks, Click::Control { index, action }) {
@@ -2144,7 +2149,7 @@ fn draw_window_strip(ui: &Ui, metrics: Metrics, rect: Rect, window: &crate::tele
             egui::pos2(centre - metrics.px(WINDOW_BAR_WIDTH / 2.0), bars_top),
             egui::pos2(centre + metrics.px(WINDOW_BAR_WIDTH / 2.0), bars_bottom),
         );
-        ui.painter().rect_filled(column, rounding, super::CONTROL_PLATE);
+        ui.painter().rect_filled(column, rounding, theme::colours().control);
         if let Some(score) = candidate.traffic_score {
             let filled = if worst > 0.0 { (score / worst).clamp(0.0, 1.0) } else { 0.0 };
             let bar =
@@ -2335,7 +2340,7 @@ fn paint_cursor_ring(ui: &Ui, metrics: Metrics, rect: Rect, rounding: f32) {
 /// underneath still say what they know.
 fn draw_tank(ui: &Ui, metrics: Metrics, tank: Rect, head: Rect, gauge: FuelGauge) -> Option<f32> {
     let rounding = metrics.px(TANK_ROUNDING);
-    ui.painter().rect_filled(tank, rounding, super::CONTROL_PLATE);
+    ui.painter().rect_filled(tank, rounding, theme::colours().control);
 
     let Some(capacity) = gauge.capacity_litres.filter(|litres| *litres > 0.0) else {
         // The crew knows the actual tank reading even without its capacity.
@@ -2478,7 +2483,7 @@ fn draw_fuel_legend(ui: &Ui, metrics: Metrics, rect: Rect, shortfall: Option<f32
             ui.painter().rect_filled(swatch_rect, metrics.px(2.0), fill);
         }
         if hatched {
-            ui.painter().rect_filled(swatch_rect, metrics.px(2.0), super::CONTROL_PLATE);
+            ui.painter().rect_filled(swatch_rect, metrics.px(2.0), theme::colours().control);
             super::paint_hatch(ui, metrics, swatch_rect, color);
         }
         x = swatch_rect.right() + metrics.px(6.0);
@@ -2546,7 +2551,7 @@ fn draw_arm_tile(ui: &Ui, metrics: Metrics, rect: Rect, label: &str, note: Optio
     let (fill, text, quiet) = if lit && theme::is_instrument() {
         (theme::caution(), Color32::from_black_alpha(230), Color32::from_black_alpha(150))
     } else if lit {
-        (ARMED_SURFACE, theme::caution(), text_secondary())
+        (theme::colours().armed, theme::caution(), text_secondary())
     } else {
         (control_surface(), text_secondary(), text_tertiary())
     };
@@ -2618,7 +2623,7 @@ fn draw_tiles(ui: &mut Ui, metrics: Metrics, tiles: &[Tile]) {
         let cell =
             Rect::from_min_max(egui::pos2(left, inner.top()), egui::pos2(left + unit * weight(tile), inner.bottom()));
         left = cell.right() + metrics.px(TILE_GAP);
-        let fill = if theme::is_instrument() { super::TILE_BG } else { CONTROL_SURFACE };
+        let fill = if theme::is_instrument() { super::TILE_BG } else { theme::colours().control };
         ui.painter().rect_filled(cell, metrics.px(TILE_ROUNDING), fill);
         let label = RichText::new(&tile.label).size(metrics.px(TILE_LABEL_SIZE)).strong().color(text_tertiary());
 
@@ -2720,7 +2725,11 @@ fn draw_corners(
     let button = band.shrink2(metrics.vec2(FUEL_SIDE_MARGIN, 0.0));
     if let Some(all) = controls.first() {
         let checked = matches!(all.kind, RowKind::Toggle { checked: true, .. });
-        ui.painter().rect_filled(button, metrics.px(7.0), if checked { ARMED_SURFACE } else { CONTROL_SURFACE });
+        ui.painter().rect_filled(
+            button,
+            metrics.px(7.0),
+            if checked { theme::colours().armed } else { theme::colours().control },
+        );
         paint_armed_edge(ui, metrics, button, metrics.px(7.0), checked);
         if cursor == 0 {
             paint_cursor_ring(ui, metrics, button, metrics.px(7.0));
@@ -2795,9 +2804,9 @@ fn draw_tyre_card(
     clicks: &mut Vec<Click>,
 ) {
     let Wheel { armed, pressure_kpa, readout, bars, selected } = wheel;
-    ui.painter().rect_filled(card, metrics.px(9.0), CONTROL_SURFACE);
+    ui.painter().rect_filled(card, metrics.px(4.0), theme::colours().control);
     if selected {
-        paint_cursor_ring(ui, metrics, card, metrics.px(9.0));
+        paint_cursor_ring(ui, metrics, card, metrics.px(4.0));
     }
     let ink = if armed { theme::caution() } else { text_primary() };
     paint_text(
@@ -2815,7 +2824,7 @@ fn draw_tyre_card(
     );
     let tyre =
         Rect::from_center_size(egui::pos2(card.center().x, card.top() + metrics.px(60.0)), metrics.vec2(66.0, 68.0));
-    ui.painter().rect_filled(tyre, metrics.px(10.0), PAGE_SURFACE);
+    ui.painter().rect_filled(tyre, metrics.px(10.0), page_surface());
     paint_armed_edge(ui, metrics, tyre, metrics.px(10.0), armed);
     let tread = tyre.shrink(metrics.px(7.0));
     for slot in 0..3 {
@@ -2855,7 +2864,7 @@ fn draw_tyre_card(
         egui::pos2(card.left() + metrics.px(8.0), card.top() + metrics.px(116.0)),
         egui::pos2(card.right() - metrics.px(8.0), card.top() + metrics.px(144.0)),
     );
-    ui.painter().rect_filled(stepper, metrics.px(5.0), PAGE_SURFACE);
+    ui.painter().rect_filled(stepper, metrics.px(5.0), page_surface());
     let [minus, middle, plus] = grouped_step_regions(stepper, metrics);
     for (button, glyph, action) in [(minus, "\u{2212}", Action::Decrement), (plus, "+", Action::Increment)] {
         if hit(ui, button, ("tyre-pressure", index, glyph), clicks, Click::Control { index, action }) {
@@ -3044,7 +3053,7 @@ fn draw_tyre(ui: &Ui, metrics: Metrics, rect: Rect, wheel: Wheel) {
     let (fill, quiet, loud) = if armed && theme::is_instrument() {
         (theme::caution(), Color32::from_black_alpha(160), Color32::from_black_alpha(230))
     } else if armed {
-        (ARMED_SURFACE, text_secondary(), theme::caution())
+        (theme::colours().armed, text_secondary(), theme::caution())
     } else {
         (control_surface(), text_tertiary(), text_primary())
     };
@@ -3197,7 +3206,7 @@ fn draw_all_four(ui: &Ui, metrics: Metrics, centre: egui::Pos2, label: &str, che
     // the short bar beneath it.
     let (fill, label_color) = match (checked, selected) {
         (true, _) if theme::is_instrument() => (theme::caution(), Color32::from_black_alpha(230)),
-        (true, _) => (ARMED_SURFACE, theme::caution()),
+        (true, _) => (theme::colours().armed, theme::caution()),
         (false, true) => (cursor_fill(), text_primary()),
         (false, false) => (control_surface(), text_secondary()),
     };

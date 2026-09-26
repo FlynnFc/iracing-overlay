@@ -41,6 +41,7 @@
 
 use egui::{Color32, Rect, RichText, Stroke, Ui};
 
+use super::broadcast as skin;
 use super::theme;
 use super::{Metrics, RADAR_CLEAR, RADAR_CLOSE, RADAR_PLAYER, dashed_line_h, gradient_capsule_v, paint_text};
 use crate::config::RadarConfig;
@@ -167,18 +168,38 @@ impl Geometry {
 fn bar(ui: &mut Ui, metrics: Metrics, side: RadarSide, which: Side, config: &RadarConfig) {
     let [width, height] = bar_size(config);
     let (rect, _response) = ui.allocate_exact_size(metrics.vec2(width, height), egui::Sense::hover());
-    let radius = rect.width() / 2.0;
-
     // The capsule fades down its length, matching the mockup — dark enough
     // to sit over bright track without becoming a solid slab in the driver's
     // peripheral vision.
-    ui.painter().rect_filled(rect, radius, Color32::from_black_alpha(120));
-    gradient_capsule_v(
-        ui,
-        rect.shrink(1.0),
-        Color32::from_rgba_unmultiplied(60, 60, 64, 90),
-        Color32::from_rgba_unmultiplied(16, 16, 18, 140),
-    );
+    if skin::active() {
+        if skin::retro() {
+            skin::gradient_strip(
+                ui,
+                rect,
+                Color32::from_rgba_unmultiplied(62, 65, 69, 210),
+                Color32::from_rgba_unmultiplied(19, 20, 23, 195),
+                metrics.px(8.0),
+            );
+            let cap = Rect::from_min_size(rect.min, egui::vec2(rect.width(), metrics.px(4.0)));
+            ui.painter().rect_filled(cap, 0.0, skin::accent());
+        } else {
+            ui.painter().rect_filled(rect, 0.0, theme::with_alpha(theme::colours().panel, 210));
+            let spine_x =
+                if which == Side::Left { rect.right() - metrics.px(2.0) } else { rect.left() + metrics.px(2.0) };
+            ui.painter().line_segment(
+                [egui::pos2(spine_x, rect.top()), egui::pos2(spine_x, rect.bottom())],
+                Stroke::new(metrics.px(2.0), theme::with_alpha(skin::accent(), 120)),
+            );
+        }
+    } else {
+        ui.painter().rect_filled(rect, rect.width() / 2.0, Color32::from_black_alpha(120));
+        gradient_capsule_v(
+            ui,
+            rect.shrink(1.0),
+            Color32::from_rgba_unmultiplied(60, 60, 64, 90),
+            Color32::from_rgba_unmultiplied(16, 16, 18, 140),
+        );
+    }
 
     let geometry = Geometry::new(metrics, rect, config);
     car_length_ticks(ui, metrics, geometry);
@@ -226,15 +247,26 @@ fn car_length_ticks(ui: &Ui, metrics: Metrics, geometry: Geometry) {
     let mut offset = 1.5;
     while offset * scale.car_px < bar.height() / 2.0 {
         for y in [bar.center().y - offset * scale.car_px, bar.center().y + offset * scale.car_px] {
-            dashed_line_h(
-                ui,
-                y,
-                bar.left() + metrics.px(MARKER_INSET),
-                bar.right() - metrics.px(MARKER_INSET),
-                metrics.px(5.0),
-                metrics.px(9.0),
-                Stroke::new(metrics.px(2.0), Color32::from_white_alpha(38)),
-            );
+            if skin::active() {
+                let ink =
+                    if skin::retro() { Color32::from_white_alpha(80) } else { theme::with_alpha(skin::accent(), 100) };
+                for x in [bar.left() + metrics.px(5.0), bar.right() - metrics.px(15.0)] {
+                    ui.painter().line_segment(
+                        [egui::pos2(x, y), egui::pos2(x + metrics.px(10.0), y)],
+                        Stroke::new(metrics.px(2.0), ink),
+                    );
+                }
+            } else {
+                dashed_line_h(
+                    ui,
+                    y,
+                    bar.left() + metrics.px(MARKER_INSET),
+                    bar.right() - metrics.px(MARKER_INSET),
+                    metrics.px(5.0),
+                    metrics.px(9.0),
+                    Stroke::new(metrics.px(2.0), Color32::from_white_alpha(38)),
+                );
+            }
         }
         offset += 1.0;
     }
@@ -252,17 +284,19 @@ fn car_length_ticks(ui: &Ui, metrics: Metrics, geometry: Geometry) {
 fn player_frame(ui: &Ui, metrics: Metrics, geometry: Geometry) {
     let slot = geometry.slot;
     let thickness = metrics.px(5.0);
+    let radius = if skin::active() { 0.0 } else { thickness / 2.0 };
+    let ink = if skin::retro() { skin::accent() } else { RADAR_PLAYER };
     let stub = (slot.height() * 0.22).min(metrics.px(18.0));
     for y in [slot.top(), slot.bottom()] {
         let bumper = Rect::from_center_size(egui::pos2(slot.center().x, y), egui::vec2(slot.width(), thickness));
-        ui.painter().rect_filled(bumper, thickness / 2.0, RADAR_PLAYER);
+        ui.painter().rect_filled(bumper, radius, ink);
     }
     // The stubs close the frame just enough to read as one shape rather than
     // two unrelated rules, without walling the car marker in behind an outline.
     for x in [slot.left() + thickness / 2.0, slot.right() - thickness / 2.0] {
         for (from, to) in [(slot.top(), slot.top() + stub), (slot.bottom() - stub, slot.bottom())] {
             let post = Rect::from_x_y_ranges(x - thickness / 2.0..=x + thickness / 2.0, from..=to);
-            ui.painter().rect_filled(post, thickness / 2.0, RADAR_PLAYER);
+            ui.painter().rect_filled(post, radius, ink);
         }
     }
 }
@@ -276,6 +310,13 @@ fn marker(ui: &Ui, metrics: Metrics, geometry: Geometry, car: RadarCar, show_num
     let clear_gap_m = clear_gap_metres(car.separation_m, scale.car_length_m);
     let state = threat(clear_gap_m, scale.car_length_m);
     let color = match state {
+        Threat::Clear if skin::active() => {
+            if skin::retro() {
+                Color32::from_rgb(175, 180, 188)
+            } else {
+                Color32::from_rgb(132, 173, 199)
+            }
+        }
         Threat::Clear => RADAR_CLEAR,
         Threat::Close => RADAR_CLOSE,
         Threat::Overlapping => theme::alert(),
@@ -288,7 +329,11 @@ fn marker(ui: &Ui, metrics: Metrics, geometry: Geometry, car: RadarCar, show_num
 
     let block = geometry.block(metrics, car.separation_m);
     tail(ui, metrics, geometry, car, block.center().y, color);
-    ui.painter().rect_filled(block, metrics.px(6.0), color);
+    if skin::retro() {
+        skin::gradient_strip(ui, block, color, color.gamma_multiply(0.63), metrics.px(5.0));
+    } else {
+        ui.painter().rect_filled(block, if skin::active() { 0.0 } else { metrics.px(6.0) }, color);
+    }
     overlap_shading(ui, metrics, geometry, block);
 
     if show_numbers {
@@ -308,7 +353,7 @@ fn overlap_shading(ui: &Ui, metrics: Metrics, geometry: Geometry, block: Rect) {
     if shared.height() <= 0.0 {
         return;
     }
-    ui.painter().rect_filled(shared, metrics.px(6.0), Color32::from_white_alpha(90));
+    ui.painter().rect_filled(shared, if skin::active() { 0.0 } else { metrics.px(6.0) }, Color32::from_white_alpha(90));
 }
 
 /// A mark at the end of the bar for a car past the drawn range.
@@ -323,7 +368,7 @@ fn off_range_pip(ui: &Ui, metrics: Metrics, bar: Rect, outward: f32, color: Colo
     let center_y = bar.center().y + outward * (bar.height() / 2.0 - height);
     let pip = Rect::from_center_size(egui::pos2(bar.center().x, center_y), egui::vec2(bar.width(), height))
         .shrink2(egui::vec2(metrics.px(MARKER_INSET + 10.0), 0.0));
-    ui.painter().rect_filled(pip, height / 2.0, color);
+    ui.painter().rect_filled(pip, if skin::active() { 0.0 } else { height / 2.0 }, color);
     Threat::Clear
 }
 
@@ -350,7 +395,7 @@ fn tail(ui: &Ui, metrics: Metrics, geometry: Geometry, car: RadarCar, center_y: 
         bar.center().x - bar.width() * 0.18..=bar.center().x + bar.width() * 0.18,
         start_y.min(end_y)..=start_y.max(end_y),
     );
-    ui.painter().rect_filled(streak, metrics.px(5.0), color.gamma_multiply(0.5));
+    ui.painter().rect_filled(streak, if skin::active() { 0.0 } else { metrics.px(5.0) }, color.gamma_multiply(0.5));
 }
 
 /// The optional readout: metres of clear air, negative once overlapping.
@@ -362,17 +407,13 @@ fn gap_readout(ui: &Ui, metrics: Metrics, bar: Rect, block: Rect, clear_gap_m: f
         egui::pos2(bar.center().x, center_y),
         egui::vec2(bar.width() - metrics.px(20.0), metrics.px(26.0)),
     );
-    ui.painter().rect_filled(plate, metrics.px(3.0), Color32::from_black_alpha(200));
-    paint_text(
-        ui,
-        plate.center(),
-        egui::Align2::CENTER_CENTER,
-        RichText::new(format!("{clear_gap_m:.1}"))
-            .monospace()
-            .size(metrics.px(LABEL_SIZE))
-            .strong()
-            .color(Color32::WHITE),
-    );
+    ui.painter().rect_filled(plate, if skin::active() { 0.0 } else { metrics.px(3.0) }, Color32::from_black_alpha(200));
+    let label = if skin::active() {
+        skin::label(format!("{clear_gap_m:.1}"), metrics.px(LABEL_SIZE))
+    } else {
+        RichText::new(format!("{clear_gap_m:.1}")).monospace().size(metrics.px(LABEL_SIZE)).strong()
+    };
+    paint_text(ui, plate.center(), egui::Align2::CENTER_CENTER, label.color(Color32::WHITE));
 }
 
 /// A solid rail down the edge of the bar facing the driver, lit while a car
@@ -387,7 +428,11 @@ fn overlap_rail(ui: &Ui, metrics: Metrics, bar: Rect, which: Side) {
         Side::Left => Rect::from_x_y_ranges(bar.right() - width..=bar.right(), bar.y_range()),
         Side::Right => Rect::from_x_y_ranges(bar.left()..=bar.left() + width, bar.y_range()),
     };
-    ui.painter().rect_filled(rail.shrink2(egui::vec2(0.0, metrics.px(10.0))), width / 2.0, theme::alert());
+    ui.painter().rect_filled(
+        rail.shrink2(egui::vec2(0.0, metrics.px(10.0))),
+        if skin::active() { 0.0 } else { width / 2.0 },
+        theme::alert(),
+    );
 }
 
 #[cfg(test)]

@@ -459,6 +459,8 @@ fn standings() -> Vec<StandingsEntry> {
                 class_position: row.class_position,
                 car_idx,
                 driver_name: Arc::from(row.name),
+                car_number: Arc::from(if row.name == "Driver 11" { "42".to_owned() } else { (car_idx + 1).to_string() }),
+                license_color: Arc::from(if row.class_position % 3 == 0 { LIC_A } else { LIC_B }),
                 car_screen_name: Arc::from(row.car),
                 irating: row.irating,
                 team_driver_strength: None,

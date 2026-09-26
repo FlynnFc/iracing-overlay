@@ -1,7 +1,7 @@
 //! One pit instruction, shared by the driver's and crew's Fuel pages.
 
-use super::{ARMED_SURFACE, CONTROL_SURFACE, PAGE_SURFACE, hit, paint_armed_edge, paint_cursor_ring, paint_hover};
 use super::{Action, Click, Metrics, Rect, RichText, RowKind, Stroke, Ui};
+use super::{hit, page_surface, paint_armed_edge, paint_cursor_ring, paint_hover};
 use super::{paint_text, text_primary, text_secondary, text_tertiary, theme};
 
 pub(super) const HEIGHT: f32 = 82.0;
@@ -34,8 +34,8 @@ pub(super) fn draw(
     let RowKind::Fuel { litres, armed, automatic } = *kind else {
         return;
     };
-    let rounding = metrics.px(8.0);
-    ui.painter().rect_filled(rect, rounding, if armed { ARMED_SURFACE } else { CONTROL_SURFACE });
+    let rounding = metrics.px(3.0);
+    ui.painter().rect_filled(rect, rounding, if armed { theme::colours().armed } else { theme::colours().control });
     paint_armed_edge(ui, metrics, rect, rounding, armed);
     if selected {
         paint_cursor_ring(ui, metrics, rect, rounding);
@@ -65,7 +65,7 @@ pub(super) fn draw(
         egui::pos2(toggle.left() + metrics.px(10.0), toggle.center().y),
         metrics.vec2(20.0, 20.0),
     );
-    ui.painter().rect_filled(check, metrics.px(4.0), if armed { theme::caution() } else { PAGE_SURFACE });
+    ui.painter().rect_filled(check, metrics.px(4.0), if armed { theme::caution() } else { page_surface() });
     if armed {
         let stroke = Stroke::new(metrics.px(2.0), egui::Color32::from_rgb(30, 24, 16));
         let points = [

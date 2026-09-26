@@ -36,6 +36,8 @@ use crate::config::FasterClassConfig;
 use crate::telemetry::faster_class::{self, Alarm, Level, Subject, Thresholds};
 use crate::telemetry::snapshot::{Approaching, TelemetrySnapshot};
 
+mod broadcast;
+
 /// Card geometry, at design size.
 const CARD_WIDTH: f32 = 320.0;
 const CARD_PAD: (f32, f32) = (16.0, 12.0);
@@ -127,6 +129,10 @@ pub fn draw(
     let metrics = Metrics::new(config.scale);
     let now = ui.input(|input| input.time);
     let colour = level_colour(level, config.flash && !flash_on(now));
+    if super::broadcast::active() {
+        broadcast::draw(ui, metrics, approaching, index, level, colour, thresholds, preview, others);
+        return;
+    }
     let surface = if theme::is_instrument() { PANEL_BG } else { Color32::from_rgba_premultiplied(17, 19, 23, 218) };
     card_frame(metrics, surface, margin(metrics, CARD_PAD.0, CARD_PAD.1), card_rounding(metrics)).show(ui, |ui| {
         let (rect, _response) =
@@ -136,7 +142,11 @@ pub fn draw(
             Rect::from_min_max(egui::pos2(rect.left() + metrics.px(STRIPE_WIDTH + STRIPE_GAP), rect.top()), rect.max);
         header(ui, metrics, content, car, others, colour);
         gap_readout(ui, metrics, content, car, level, colour);
-        approach_bar(ui, metrics, content, approaching, index, thresholds, preview);
+        let track = Rect::from_min_size(
+            egui::pos2(content.left(), content.top() + metrics.px(BAR_TOP)),
+            egui::vec2(content.width(), metrics.px(BAR_HEIGHT)),
+        );
+        approach_bar(ui, metrics, track, approaching, index, thresholds, preview);
     });
 }
 
@@ -250,17 +260,13 @@ fn gap_readout(ui: &Ui, metrics: Metrics, content: Rect, car: &Approaching, leve
 fn approach_bar(
     ui: &Ui,
     metrics: Metrics,
-    content: Rect,
+    track: Rect,
     approaching: &[Approaching],
     subject: usize,
     thresholds: Thresholds,
     preview: bool,
 ) {
-    let track = Rect::from_min_size(
-        egui::pos2(content.left(), content.top() + metrics.px(BAR_TOP)),
-        egui::vec2(content.width(), metrics.px(BAR_HEIGHT)),
-    );
-    let rounding = metrics.px(BLOCK_ROUNDING);
+    let rounding = if super::broadcast::active() { 0.0 } else { metrics.px(BLOCK_ROUNDING) };
     ui.painter().rect_filled(track, rounding, Color32::from_white_alpha(TRACK_ALPHA));
 
     // Your rear bumper is the marker's trailing edge; the warning threshold
@@ -311,12 +317,14 @@ fn draw_plate(
     car: &Approaching,
     thresholds: Thresholds,
 ) {
+    let broadcast = super::broadcast::active();
+    let class = super::broadcast::class_colour(&car.car_class_short_name, &car.car_class_color);
     let label = |text: &str| {
-        RichText::new(text).size(metrics.px(PLATE_LABEL_SIZE)).strong().color(Color32::from_black_alpha(230))
+        let ink = if broadcast { super::broadcast::class_ink(class) } else { Color32::from_black_alpha(230) };
+        RichText::new(text).size(metrics.px(PLATE_LABEL_SIZE)).strong().color(ink)
     };
-    let fitted = fit(&car.car_class_short_name, metrics.px(PLATE_MAX_WIDTH - PLATE_PAD * 2.0), |text| {
-        text_width(ui, label(text))
-    });
+    let name = super::broadcast::class_name(&car.car_class_short_name);
+    let fitted = fit(name, metrics.px(PLATE_MAX_WIDTH - PLATE_PAD * 2.0), |text| text_width(ui, label(text)));
     let width = (text_width(ui, label(&fitted)) + metrics.px(PLATE_PAD * 2.0)).max(metrics.px(PLATE_MIN_WIDTH));
 
     let front = near + (far - near) * axis_fraction(car.behind_secs, thresholds.warn_secs).max(0.0);
@@ -325,7 +333,7 @@ fn draw_plate(
         egui::pos2(front, track.top() - metrics.px(MARKER_OVERHANG)),
         egui::pos2(front + width, track.bottom() + metrics.px(MARKER_OVERHANG)),
     );
-    ui.painter().rect_filled(plate, metrics.px(BLOCK_ROUNDING), class_color(&car.car_class_color));
+    ui.painter().rect_filled(plate, if broadcast { 0.0 } else { metrics.px(BLOCK_ROUNDING) }, class);
     paint_text(ui, plate.center(), egui::Align2::CENTER_CENTER, label(&fitted));
 }
 

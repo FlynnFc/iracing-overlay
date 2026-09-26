@@ -531,6 +531,18 @@ fn section_label(ui: &mut Ui, label: &str) {
 
 fn general(ui: &mut Ui, config: &mut OverlayConfig, watching: bool, window: &mut SettingsWindow) -> Outcome {
     let mut outcome = Outcome::default();
+    section_label(ui, "APPEARANCE");
+    ui.horizontal(|ui| {
+        ui.label("Theme");
+        egui::ComboBox::from_id_salt("overlay-colour-theme").selected_text(config.visual_theme.label()).show_ui(
+            ui,
+            |ui| {
+                for theme in super::theme::VisualTheme::ALL {
+                    outcome.changed |= ui.selectable_value(&mut config.visual_theme, theme, theme.label()).changed();
+                }
+            },
+        );
+    });
     section_label(ui, "YOUR WIDGETS");
     let enabled = crate::tray::Panel::ALL.into_iter().filter(|panel| config.panel_visible(*panel)).count();
     ui.small(format!("{enabled} of 5 enabled. Configure a widget to preview it on its own."));

@@ -155,6 +155,9 @@ pub struct StandingsEntry {
     pub class_position: i32,
     pub car_idx: i32,
     pub driver_name: Arc<str>,
+    /// Printed car identity and licence colour shared with the Relative.
+    pub car_number: Arc<str>,
+    pub license_color: Arc<str>,
     pub irating: i32,
     pub team_driver_strength: Option<super::team_driver_pace::TeamDriverStrength>,
     pub team_drivers: Arc<[super::team_driver_pace::KnownTeamDriver]>,

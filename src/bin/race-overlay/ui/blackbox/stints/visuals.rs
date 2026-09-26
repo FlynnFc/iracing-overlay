@@ -3,10 +3,8 @@
 use egui::{Align2, Color32, Rect, RichText, Stroke, Ui};
 
 use super::{Current, Fuel, Preview, View, time};
-use crate::ui::{CAUTION, Metrics, SIGNAL, icons, paint_text, readout, text_primary, text_secondary, text_tertiary};
+use crate::ui::{Metrics, icons, paint_text, readout, text_primary, text_secondary, text_tertiary, theme};
 
-const TILE: Color32 = Color32::from_rgb(25, 29, 35);
-const TRACK: Color32 = Color32::from_rgb(48, 54, 63);
 const BLUE: Color32 = Color32::from_rgb(107, 181, 255);
 const VIOLET: Color32 = Color32::from_rgb(184, 163, 255);
 
@@ -53,7 +51,7 @@ impl Canvas<'_> {
     }
 
     fn tile(&self) {
-        self.ui.painter().rect_filled(self.rect, self.metrics.px(5.0), TILE);
+        self.ui.painter().rect_filled(self.rect, self.metrics.px(5.0), theme::colours().timing);
     }
 
     fn pill(&self, area: [f32; 4], text: &str, color: Color32) {
@@ -92,7 +90,7 @@ fn header(c: &Canvas<'_>, view: &View) {
     let w = c.width();
     c.icon([0.0, 9.0, 16.0, 16.0], "flag", text_secondary());
     c.text([25.0, 5.0, w - 147.0, 24.0], &view.heading, 12.0, text_secondary());
-    let color = if view.warning { CAUTION } else { SIGNAL };
+    let color = if view.warning { theme::caution() } else { theme::signal() };
     c.ui.painter().circle_filled(c.area([w - 117.0, 15.0, 5.0, 5.0]).center(), c.metrics.px(2.5), color);
     c.text([w - 105.0, 5.0, 105.0, 24.0], &view.status, 11.0, color);
     c.hover("stints-status", &view.status_detail);
@@ -111,7 +109,7 @@ fn hero(c: &Canvas<'_>, current: &Current) {
         [80.0, 63.0, w - 239.0, 18.0],
         current.driver_note.as_deref().unwrap_or(&planned),
         11.0,
-        if current.driver_note.is_some() { CAUTION } else { text_secondary() },
+        if current.driver_note.is_some() { theme::caution() } else { text_secondary() },
     );
     c.icon([w - 148.0, 13.0, 13.0, 13.0], "clock", text_secondary());
     c.text(
@@ -129,7 +127,7 @@ fn hero(c: &Canvas<'_>, current: &Current) {
     for i in 0_u8..20 {
         let x = 15.0 + f32::from(i) * width / 20.0;
         let segment = c.area([x, 112.0, width / 20.0 - 2.0, 5.0]);
-        c.ui.painter().rect_filled(segment, c.metrics.px(1.0), TRACK);
+        c.ui.painter().rect_filled(segment, c.metrics.px(1.0), theme::colours().control);
         let fill = (current.progress * 20.0 - f32::from(i)).clamp(0.0, 1.0);
         if fill > 0.0 {
             let filled = Rect::from_min_size(segment.min, egui::vec2(segment.width() * fill, segment.height()));
@@ -154,7 +152,7 @@ fn fuel(c: &Canvas<'_>, fuel: &Fuel) {
     c.tile();
     let w = c.width();
     let delta = fuel.target.zip(fuel.measured).map(|(target, actual)| f64::from(actual) - target);
-    let ink = delta.map_or(text_secondary(), |delta| if delta > 0.025 { CAUTION } else { SIGNAL });
+    let ink = delta.map_or(text_secondary(), |delta| if delta > 0.025 { theme::caution() } else { theme::signal() });
     c.icon([13.0, 11.0, 17.0, 17.0], "fuel-pump", text_secondary());
     c.text([38.0, 9.0, w - 142.0, 20.0], "FUEL / LAP", 11.0, text_secondary());
     if let Some(delta) = delta {
@@ -170,7 +168,7 @@ fn fuel(c: &Canvas<'_>, fuel: &Fuel) {
     let max = fuel.target.unwrap_or(0.0).max(f64::from(fuel.measured.unwrap_or(0.0))).max(0.1) * 1.1;
     for (x, value, color) in [(14.0, fuel.target, text_secondary()), (half + 7.0, fuel.measured.map(f64::from), ink)] {
         let width = half - 28.0;
-        c.ui.painter().rect_filled(c.area([x, 90.0, width, 4.0]), c.metrics.px(1.0), TRACK);
+        c.ui.painter().rect_filled(c.area([x, 90.0, width, 4.0]), c.metrics.px(1.0), theme::colours().control);
         if let Some(value) = value {
             c.ui.painter().rect_filled(
                 c.area([x, 90.0, width * (value / max).clamp(0.0, 1.0) as f32, 4.0]),
@@ -208,12 +206,12 @@ fn next(c: &Canvas<'_>, view: &View) {
     c.text([38.0, 9.0, w - 143.0, 20.0], "NEXT DRIVER", 11.0, text_secondary());
     let badge = c.area([w - 97.0, 10.0, 84.0, 19.0]);
     if ready {
-        c.ui.painter().rect_filled(badge, c.metrics.px(3.0), SIGNAL.gamma_multiply(0.13));
-        let stroke = Stroke::new(c.metrics.px(1.5), SIGNAL);
+        c.ui.painter().rect_filled(badge, c.metrics.px(3.0), theme::signal().gamma_multiply(0.13));
+        let stroke = Stroke::new(c.metrics.px(1.5), theme::signal());
         let point = |x: f32, y: f32| c.area([w - 97.0 + x, 10.0 + y, 0.0, 0.0]).min;
         c.ui.painter().line_segment([point(7.0, 10.0), point(10.0, 13.0)], stroke);
         c.ui.painter().line_segment([point(10.0, 13.0), point(16.0, 6.0)], stroke);
-        c.text([w - 75.0, 10.0, 58.0, 19.0], "READY", 10.0, SIGNAL);
+        c.text([w - 75.0, 10.0, 58.0, 19.0], "READY", 10.0, theme::signal());
     } else {
         c.pill([w - 97.0, 10.0, 84.0, 19.0], "AWAITING", text_tertiary());
     }
@@ -230,10 +228,10 @@ fn next(c: &Canvas<'_>, view: &View) {
     );
     if let Some(panel) = fresh {
         if panel.handover.in_pits {
-            c.icon([w - 60.0, 65.0, 26.0, 26.0], "car-front", CAUTION);
-            c.text([w - 70.0, 98.0, 58.0, 13.0], "IN PITS", 10.0, CAUTION);
+            c.icon([w - 60.0, 65.0, 26.0, 26.0], "car-front", theme::caution());
+            c.text([w - 70.0, 98.0, 58.0, 13.0], "IN PITS", 10.0, theme::caution());
         } else if let Some(laps) = panel.handover.laps {
-            let ink = if panel.handover.due { CAUTION } else { text_primary() };
+            let ink = if panel.handover.due { theme::caution() } else { text_primary() };
             let ring = c.area([w - 81.0, 53.0, 64.0, 64.0]);
             c.ui.painter().circle_filled(ring.center(), ring.width() / 2.0, ink.gamma_multiply(0.05));
             c.ui.painter().circle_stroke(
@@ -271,7 +269,7 @@ fn next(c: &Canvas<'_>, view: &View) {
     } else {
         "Plan estimate / no live fuel".to_owned()
     };
-    c.text([14.0, 115.0, w - 109.0, 14.0], &note, 10.0, if view.warning { CAUTION } else { text_secondary() });
+    c.text([14.0, 115.0, w - 109.0, 14.0], &note, 10.0, if view.warning { theme::caution() } else { text_secondary() });
     if let Some(panel) = panel {
         c.hover(
             "stints-next",
@@ -319,7 +317,7 @@ fn calendar_block(c: &Canvas<'_>, axis: &TimeAxis, block: &Preview, row: u8, vie
     let edge = if in_car {
         color
     } else if next.is_some_and(|panel| panel.ready) {
-        SIGNAL
+        theme::signal()
     } else {
         color.gamma_multiply(0.4)
     };
@@ -380,7 +378,7 @@ fn calendar(c: &Canvas<'_>, view: &View) {
         let x = axis.x(at);
         c.ui.painter().line_segment(
             [c.area([x, 25.0, 0.0, 0.0]).min, c.area([x, bottom - 8.0, 0.0, 0.0]).min],
-            Stroke::new(c.metrics.px(1.0), TRACK.gamma_multiply(0.7)),
+            Stroke::new(c.metrics.px(1.0), theme::colours().control.gamma_multiply(0.7)),
         );
         c.text([(x - 22.0).clamp(88.0, c.width() - 50.0), 4.0, 50.0, 16.0], &time(at), 10.0, text_tertiary());
     }
@@ -394,7 +392,7 @@ fn calendar(c: &Canvas<'_>, view: &View) {
             .handover
             .as_ref()
             .is_some_and(|panel| panel.ready && panel.handover.key.stint_number == pair[1].number);
-        let color = if ready { SIGNAL } else { text_secondary() };
+        let color = if ready { theme::signal() } else { text_secondary() };
         let at = |point: egui::Pos2| c.area([point.x, point.y, 0.0, 0.0]).min;
         c.ui.painter().add(egui::Shape::line(
             vec![at(from), at(egui::pos2(mid, from.y)), at(egui::pos2(mid, to.y)), at(to)],
@@ -427,27 +425,32 @@ pub fn alert_marker(ui: &Ui, metrics: Metrics, rect: Rect, panel: &crate::iracep
     let c = Canvas { ui, metrics, rect };
     let mark = c.area([13.0, 13.0, 59.0, 59.0]);
     let handover = &panel.handover;
-    ui.painter().circle_filled(mark.center(), mark.width() / 2.0, CAUTION.gamma_multiply(0.10));
-    ui.painter().circle_stroke(mark.center(), mark.width() / 2.0, Stroke::new(metrics.px(1.5), CAUTION));
+    ui.painter().circle_filled(mark.center(), mark.width() / 2.0, theme::caution().gamma_multiply(0.10));
+    ui.painter().circle_stroke(mark.center(), mark.width() / 2.0, Stroke::new(metrics.px(1.5), theme::caution()));
     if handover.stale {
-        icons::svg(ui, mark.shrink(metrics.px(13.0)), "circle-alert", CAUTION);
+        icons::svg(ui, mark.shrink(metrics.px(13.0)), "circle-alert", theme::caution());
     } else if handover.in_pits {
-        icons::svg(ui, mark.shrink(metrics.px(12.0)), "car-front", CAUTION);
+        icons::svg(ui, mark.shrink(metrics.px(12.0)), "car-front", theme::caution());
     } else if handover.incoming && handover.laps.is_some() {
         paint_text(
             ui,
             mark.center() - metrics.vec2(0.0, 7.0),
             Align2::CENTER_CENTER,
-            readout(format!("~{}", handover.laps.unwrap_or(0)), metrics.px(34.0)).color(CAUTION),
+            readout(format!("~{}", handover.laps.unwrap_or(0)), metrics.px(34.0)).color(theme::caution()),
         );
         paint_text(
             ui,
             mark.center() + metrics.vec2(0.0, 17.0),
             Align2::CENTER_CENTER,
-            RichText::new("LAPS").size(metrics.px(9.0)).color(CAUTION),
+            RichText::new("LAPS").size(metrics.px(9.0)).color(theme::caution()),
         );
     } else {
-        icons::svg(ui, mark.shrink(metrics.px(12.0)), "car-front", if panel.ready { SIGNAL } else { CAUTION });
+        icons::svg(
+            ui,
+            mark.shrink(metrics.px(12.0)),
+            "car-front",
+            if panel.ready { theme::signal() } else { theme::caution() },
+        );
     }
 }
 
@@ -462,7 +465,7 @@ pub fn draw(ui: &mut Ui, metrics: Metrics, view: &View) {
         let Some(current) = &view.current else {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(width, metrics.px(100.0)), egui::Sense::hover());
             let c = Canvas { ui, metrics, rect: content(rect) };
-            c.icon([15.0, 20.0, 35.0, 35.0], "flag-waving", SIGNAL);
+            c.icon([15.0, 20.0, 35.0, 35.0], "flag-waving", theme::signal());
             c.text([65.0, 20.0, c.width() - 80.0, 35.0], "Schedule complete", 23.0, text_primary());
             return;
         };

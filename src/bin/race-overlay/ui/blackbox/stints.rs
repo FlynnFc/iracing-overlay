@@ -5,7 +5,7 @@ mod visuals;
 use chrono::{DateTime, Local, Utc};
 use egui::{Align2, RichText, Ui};
 
-use super::{CAUTION, Metrics, paint_text, text_primary};
+use super::{Metrics, paint_text, text_primary, theme};
 use crate::iraceplan::{Plan, Stint};
 use crate::telemetry::snapshot::{Seat, TelemetrySnapshot};
 use crate::telemetry::stint_estimation::StintAge;
@@ -240,8 +240,8 @@ pub fn draw_handover(
     let height = metrics.px(88.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let rect = rect.shrink(metrics.px(1.0));
-    ui.painter().rect_filled(rect, metrics.px(6.0), egui::Color32::from_rgb(42, 34, 23));
-    ui.painter().rect_stroke(rect, metrics.px(6.0), egui::Stroke::new(metrics.px(1.0), CAUTION));
+    ui.painter().rect_filled(rect, metrics.px(6.0), crate::ui::theme::colours().armed);
+    ui.painter().rect_stroke(rect, metrics.px(6.0), egui::Stroke::new(metrics.px(1.0), theme::caution()));
     visuals::alert_marker(ui, metrics, rect, panel);
     let title = if handover.stale {
         "HANDOVER · PLAN STALE".to_owned()
@@ -266,7 +266,7 @@ pub fn draw_handover(
     let button_width = if handover.incoming { metrics.px(100.0) } else { 0.0 };
     let available = (rect.width() - button_width - metrics.px(101.0)).max(0.0);
     let title = super::super::elide_to_width(ui, &title, available, |text| {
-        RichText::new(text).strong().size(metrics.px(17.0)).color(CAUTION)
+        RichText::new(text).strong().size(metrics.px(17.0)).color(theme::caution())
     });
     paint_text(
         ui,

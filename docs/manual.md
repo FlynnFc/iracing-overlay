@@ -12,7 +12,7 @@ Windows apps for iRacing, written in Rust:
   the programs on your machine itself.
 - **race-overlay.exe** — a transparent, click-through overlay drawn over
   iRacing, with four draggable widgets and a wheel-driven black box. The
-  visual system is the one in `plans/standings-and-blackbox-redesign.md`:
+  Normal theme follows `plans/standings-and-blackbox-redesign.md`:
   ink cards, three type faces (Inter for text, IBM Plex Mono for lap times,
   Barlow Condensed for a number that stands alone), one colour per meaning
   (amber is *armed*; a planned quantity is hatched), and nothing slanted.
@@ -75,6 +75,19 @@ Windows apps for iRacing, written in Rust:
   native tray menu has **Open Settings** and **Quit Race Overlay**. Left-clicking
   the icon opens Settings directly. General has an enable/disable switch and a
   Configure shortcut for each widget.
+
+  General > **Theme** offers **Normal** (compact neutral panels, a gold player
+  row and white rating badges edged in the driver's licence colour),
+  **Retro F1** (silver timing strips, yellow position blocks and italic labels)
+  and **Modern WEC** (indigo timing rows, manufacturer blocks, condensed type
+  and cyan accents). F1 and WEC also use flat broadcast-style black box pages.
+  Changes apply immediately and save automatically; telemetry and wheel
+  controls work across all three. The top-level TOML setting is `visual_theme = "normal"`,
+  `"retro-f1"` or `"modern-wec"`.
+  Faster Class and Radar Bars also follow the selected theme. WEC presents
+  GTP/Hypercar classes as **HYP**, GT3 as **LMGT3**, and retains **LMP2**;
+  other class names stay as supplied by the sim. These are display aliases,
+  so class positions, grouping and faster-class detection are unchanged.
 
   **Open Settings** opens a window over the overlay with every option below in
   it — show/hide and scale per panel, the Relative's car counts, the
@@ -336,3 +349,53 @@ Binaries land in `target\release\`. CI builds and tests every push
 (`.github/workflows/ci.yml`), and pushing a version tag (`git tag v0.2.0 &&
 git push origin v0.2.0`) builds and publishes a release zip automatically
 (`.github/workflows/release.yml`).
+
+### Local Windows signing with DigiCert
+
+[`scripts/sign-windows.ps1`](../scripts/sign-windows.ps1) signs existing binaries
+using DigiCert Software Trust Manager / KeyLocker credentials. It does not build
+or publish anything and does not require signing in to the DigiCert desktop app.
+
+Install DigiCert's signing tools **including the KSP component** and Windows SDK
+SignTool. Both `smctl.exe` and `signtool.exe` must be on `PATH`. If
+`smctl windows ksp list` does not list `DigiCert Signing Manager KSP`, install the
+KSP component and run `smctl windows ksp register` in an elevated terminal.
+
+Copy [`.env.example`](../.env.example) to `.env` and fill in `SM_HOST`, `SM_API_KEY`,
+`SM_CLIENT_CERT_FILE`, `SM_CLIENT_CERT_PASSWORD`, and
+`WINDOWS_CERTIFICATE_THUMBPRINT`. The `.p12` file authenticates you to DigiCert;
+the thumbprint identifies your **code-signing certificate**, whose private key
+stays with DigiCert. Use your region's clientauth URL for `SM_HOST`.
+
+From PowerShell at the repository root:
+
+```powershell
+# Check credentials and tools without signing a file.
+.\scripts\sign-windows.ps1 -CheckOnly
+
+# Sign the binaries after your local build.
+.\scripts\sign-windows.ps1 -Path .\target\release\race-overlay.exe, .\target\release\race-launcher.exe
+
+# Or use credentials stored outside this checkout.
+.\scripts\sign-windows.ps1 -EnvFile C:\private\signing.env -Path .\target\debug\race-overlay.exe
+```
+
+The helper reads only those five settings, disables desktop authentication with
+`SM_DYNAMIC_AUTH=false`, syncs the signing certificate if it is absent from the
+current-user Windows store, and signs with SHA-256 plus a DigiCert timestamp.
+It verifies each signature, signer thumbprint, and timestamp, and stops on errors.
+Signing updates each input file in place; if a later file fails, earlier files
+remain signed. Sign before creating the ZIP or calculating download checksums.
+
+Values in `.env` override the current process environment. Missing settings fall
+back to process variables; `.env` is optional when all five are already set.
+Relative client-certificate paths resolve beside `.env`. Values are literal:
+Windows backslashes and `$` are preserved; single or double quotes are supported,
+and inline comments require whitespace before `#`. Use quotes for values with
+leading/trailing spaces or a literal ` #`. Multiline values and interpolation
+are not supported. The process environment is restored after the helper exits.
+`.env` files and private `.p12`/`.pfx` files are ignored by Git and must not be
+included in distributed packages.
+
+References: [DigiCert environment settings](https://docs.digicert.com/en/software-trust-manager/client-tools/customize-tool-settings.html)
+and [SignTool signing with DigiCert KSP](https://docs.digicert.com/en/software-trust-manager/code-signing/sign-with-third-party-signing-tools/windows-applications/sign-authenticode-files-with-signtool-using-ksp-library.html).

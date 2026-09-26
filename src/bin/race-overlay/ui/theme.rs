@@ -3,13 +3,12 @@
 //! The visual language the panels are drawn in, and the tokens that differ
 //! between them — see `plans/instrument-theme.md`.
 //!
-//! The product uses Panel: graphite cards, quiet supporting detail and
-//! semantic accents. Legacy Instrument geometry stays isolated here while
+//! [`VisualTheme`] selects Normal or a broadcast presentation and its palette.
+//! Legacy Instrument geometry stays isolated here while
 //! callers share its helpers, but it is no longer a configuration option.
 //!
-//! Only the tokens that actually differ live here. Everything a theme does not
-//! change — type, spacing, geometry — stays where it was in [`super`], because
-//! a token that cannot vary is not a theme's business.
+//! Shared semantic tokens live here. Presentation-specific type and geometry
+//! live in the widgets and their broadcast renderers.
 //!
 //! The active theme is a process-wide atomic rather than a value threaded
 //! through every draw call. Every widget reads it dozens of times a frame and
@@ -24,6 +23,8 @@ use egui::{Color32, Stroke};
 use serde::{Deserialize, Serialize};
 
 use super::Metrics;
+
+pub use super::visual_theme::{VisualTheme, apply_visual_theme, colours, visual_theme, with_alpha};
 
 /// Which visual language the panels are drawn in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -76,7 +77,7 @@ pub fn is_instrument() -> bool {
 #[must_use]
 pub fn signal() -> Color32 {
     match current() {
-        Theme::Panel => super::SIGNAL,
+        Theme::Panel => colours().signal,
         Theme::Instrument => Color32::from_rgb(0x00, 0xE6, 0x3C),
     }
 }
@@ -85,7 +86,7 @@ pub fn signal() -> Color32 {
 #[must_use]
 pub fn alert() -> Color32 {
     match current() {
-        Theme::Panel => super::ALERT,
+        Theme::Panel => colours().alert,
         Theme::Instrument => Color32::from_rgb(0xF0, 0x1C, 0x1C),
     }
 }
@@ -94,7 +95,7 @@ pub fn alert() -> Color32 {
 #[must_use]
 pub fn caution() -> Color32 {
     match current() {
-        Theme::Panel => super::CAUTION,
+        Theme::Panel => colours().caution,
         Theme::Instrument => Color32::from_rgb(0xE8, 0xC8, 0x20),
     }
 }
@@ -103,7 +104,7 @@ pub fn caution() -> Color32 {
 #[must_use]
 pub fn lapped() -> Color32 {
     match current() {
-        Theme::Panel => super::LAPPED,
+        Theme::Panel => colours().lapped,
         Theme::Instrument => Color32::from_rgb(0x2C, 0xB6, 0xF0),
     }
 }
@@ -112,7 +113,7 @@ pub fn lapped() -> Color32 {
 #[must_use]
 pub fn fastest() -> Color32 {
     match current() {
-        Theme::Panel => super::FASTEST,
+        Theme::Panel => colours().fastest,
         Theme::Instrument => Color32::from_rgb(0xC7, 0x0C, 0xCF),
     }
 }
@@ -121,7 +122,7 @@ pub fn fastest() -> Color32 {
 #[must_use]
 pub fn fastest_text() -> Color32 {
     match current() {
-        Theme::Panel => super::FASTEST_TEXT,
+        Theme::Panel => colours().fastest_text,
         Theme::Instrument => Color32::from_rgb(0xF0, 0x8C, 0xF5),
     }
 }
@@ -130,7 +131,7 @@ pub fn fastest_text() -> Color32 {
 #[must_use]
 pub fn fastest_cell() -> Color32 {
     match current() {
-        Theme::Panel => super::FASTEST_CELL,
+        Theme::Panel => colours().fastest_cell,
         Theme::Instrument => Color32::from_rgb(0x3A, 0x06, 0x3C),
     }
 }
@@ -163,7 +164,7 @@ pub const INSTRUMENT_CARD_ROUNDING: f32 = 12.0;
 #[must_use]
 pub fn card_fill(fill: Color32) -> Color32 {
     match current() {
-        Theme::Panel => fill,
+        Theme::Panel => with_alpha(colours().panel, fill.a()),
         Theme::Instrument => {
             // Premultiplied, so the channels are already scaled by the alpha
             // they came with; re-scaling them to the new alpha keeps the ink
@@ -228,7 +229,7 @@ mod tests {
     fn instrument_backs_a_card_fill_toward_opaque() {
         apply(Theme::Panel);
         let translucent = Color32::from_rgba_premultiplied(12, 12, 12, 170);
-        assert_eq!(card_fill(translucent), translucent, "Panel leaves a fill alone");
+        assert_eq!(card_fill(translucent), with_alpha(colours().panel, translucent.a()));
 
         apply(Theme::Instrument);
         let lifted = card_fill(translucent);

@@ -18,13 +18,15 @@
 //! Type: Inter for text, IBM Plex Mono for lap times and gaps, and Barlow
 //! Condensed — the "readout" face, see [`readout`] — for a number that stands
 //! alone. Geometry: cards round at [`CARD_ROUNDING`], every block inside them
-//! at [`BLOCK_ROUNDING`], and nothing leans.
+//! at [`BLOCK_ROUNDING`] in Normal. Broadcast themes select their own flat
+//! geometry and typography through [`broadcast`].
 
 use std::sync::Mutex;
 
 use egui::{Color32, Mesh, Pos2, Rect, Rounding, Shape, Stroke, Ui};
 
 pub mod blackbox;
+mod broadcast;
 pub mod faster_class;
 pub mod flags;
 pub mod icons;
@@ -119,6 +121,7 @@ pub fn find_asset_dir(name: &str) -> Option<std::path::PathBuf> {
         .map(|base| base.join("assets").join(name))
         .find(|dir| dir.is_dir())
 }
+mod visual_theme;
 pub mod logos;
 pub mod radar_bars;
 pub mod relative;
@@ -178,40 +181,9 @@ pub const LAPPED: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
 /// The one accent used for card-header underlines and left-edge stripes.
 pub const ACCENT: Color32 = SIGNAL;
 
-/// Violet, for the fastest-lap chip and its matching gutter marker. Picked
-/// off the mockups, where fastest-lap is the one status that gets a color
-/// outside the semantic set above — it's an achievement, not a warning.
-pub const FASTEST: Color32 = Color32::from_rgb(0x7C, 0x3A, 0xED);
-/// The fill behind a fastest-lap time in the Standings timing column.
-pub const FASTEST_CELL: Color32 = Color32::from_rgb(0x3B, 0x1F, 0x6B);
-/// The lap-time text inside a [`FASTEST_CELL`].
-pub const FASTEST_TEXT: Color32 = Color32::from_rgb(0xC4, 0xA5, 0xFF);
-/// The solid fill behind the player's own row. A muted olive rather than a
-/// saturated gold: it spans a whole row, so at full intensity it would
-/// out-shout the text sitting on top of it.
-///
-/// Still the "you" mark on the black box's own pages, where it is a stroke
-/// or a narrow bar and the gold reads as an accent. The Relative's row uses
-/// [`PLAYER_ROW_FILL`] instead — a whole row of this was too much of it.
+/// Legacy olive accent for shared controls. Timing rows and black box
+/// selection use the active palette's player colours in [`theme::colours`].
 pub const PLAYER_ROW: Color32 = Color32::from_rgb(0x8A, 0x7B, 0x3A);
-/// The cool slate fill behind the player's row in the timing tables.
-///
-/// A lifted neutral, not a hue. Every colour in this overlay already means
-/// something — red is danger, amber caution, violet fastest, teal good — and
-/// "this row is you" is not one of those meanings; spending a colour on it
-/// only makes the colours that carry meaning harder to find. It reads as
-/// selected because it is plainly lighter than both the panel and the
-/// alternating stripe, and because the position plate on it goes white; see
-/// [`PLAYER_PLATE`].
-pub const PLAYER_ROW_FILL: Color32 = Color32::from_rgb(0x30, 0x34, 0x3C);
-/// The position plate on the player's own row: near-white, with the number
-/// in near-black on top of it.
-///
-/// The whole "you" signal in one element. Inverting the plate is the
-/// loudest thing that can be done to a row without spending a colour on it,
-/// and it lands where the eye already goes — the position is the first
-/// thing read on any row.
-pub const PLAYER_PLATE: Color32 = Color32::from_rgb(0xF2, 0xF3, 0xF6);
 /// Stands in for a class's own color when the session runs only one class.
 ///
 /// A single-make grid reports the same class color for every car, and
@@ -220,21 +192,6 @@ pub const PLAYER_PLATE: Color32 = Color32::from_rgb(0xF2, 0xF3, 0xF6);
 /// player's own highlight for attention. With nothing to distinguish there is
 /// no reason to spend white on it.
 pub const SINGLE_CLASS: Color32 = Color32::from_rgb(0x38, 0xBD, 0xF8);
-/// The plate under a row's position number — see [`paint_position_plate`].
-///
-/// Opaque, not a translucent black: it has to read as one flat slate at every
-/// point along a row, and an alternating stripe and the player's own
-/// slate highlight pass underneath it. Letting either of those tint it made
-/// the plate a different color on every other row.
-pub const POSITION_PLATE: Color32 = Color32::from_rgb(0x1E, 0x1D, 0x21);
-/// The plate a value you can change sits on — see [`paint_control_plate`].
-///
-/// Opaque for the same reason [`POSITION_PLATE`] is: an alternating stripe and
-/// the cursor's own olive highlight both pass underneath, and a translucent
-/// plate would be a different color on the row you were actually pointing at.
-/// Lifted well clear of [`PANEL_BG`], because "you can change this" is the one
-/// thing the surface itself has to say.
-pub const CONTROL_PLATE: Color32 = Color32::from_rgb(0x2A, 0x2A, 0x30);
 /// The shadow half of the groove between two rows — see [`paint_row_groove`].
 pub const ROW_GROOVE_SHADOW: Color32 = Color32::from_black_alpha(165);
 /// Its highlight half, catching the top edge of the row below.
@@ -271,19 +228,19 @@ pub const TILE_BG: Color32 = Color32::from_rgba_premultiplied(28, 28, 31, 240);
 /// Primary text: near-white, for anything that's the point of the row.
 #[must_use]
 pub fn text_primary() -> Color32 {
-    Color32::from_white_alpha(235)
+    theme::colours().primary
 }
 
 /// Secondary text: labels, units, anything supporting the primary value.
 #[must_use]
 pub fn text_secondary() -> Color32 {
-    Color32::from_white_alpha(145)
+    theme::colours().secondary
 }
 
 /// Tertiary text: the quietest tier — eyebrows, placeholders, hints.
 #[must_use]
 pub fn text_tertiary() -> Color32 {
-    Color32::from_white_alpha(85)
+    theme::colours().tertiary
 }
 
 /// The near-white an Instrument card is bordered in — bright enough to read
@@ -308,12 +265,12 @@ pub fn hairline() -> Color32 {
 
 // ---- Shape tokens ------------------------------------------------------
 
-pub const CARD_ROUNDING: f32 = 16.0;
+pub const CARD_ROUNDING: f32 = 6.0;
 /// The Standings and Relative cards' corner radius, a step tighter than
 /// [`CARD_ROUNDING`]: at a table's width the full card radius read as
 /// bulbous. Kept equal to [`theme::INSTRUMENT_CARD_ROUNDING`], so the two
 /// tables sit the same under either theme.
-pub const TABLE_CARD_ROUNDING: f32 = 12.0;
+pub const TABLE_CARD_ROUNDING: f32 = 4.0;
 /// The radius of every block drawn *inside* a card: tags, plates, tabs, tiles,
 /// the ends of a bar.
 ///
@@ -321,7 +278,7 @@ pub const TABLE_CARD_ROUNDING: f32 = 12.0;
 /// to lean on one slant — the class slash, the class tags, the position plate,
 /// the control plates — and the lean has gone; a plate is now a lifted block,
 /// an armed one an amber block, and emphasis comes from fill and type.
-pub const BLOCK_ROUNDING: f32 = 4.0;
+pub const BLOCK_ROUNDING: f32 = 3.0;
 
 // ---- Type ----------------------------------------------------------------
 
@@ -340,7 +297,11 @@ pub const READOUT_FAMILY: &str = "readout";
 /// be swapped in one place.
 #[must_use]
 pub fn readout(text: impl Into<String>, size: f32) -> egui::RichText {
-    egui::RichText::new(text).family(egui::FontFamily::Name(READOUT_FAMILY.into())).size(size)
+    if theme::visual_theme() == theme::VisualTheme::RetroF1 {
+        egui::RichText::new(text).size(size * 0.86).strong().italics()
+    } else {
+        egui::RichText::new(text).family(egui::FontFamily::Name(READOUT_FAMILY.into())).size(size)
+    }
 }
 
 // ---- Scaling -----------------------------------------------------------
@@ -397,6 +358,9 @@ impl Metrics {
 /// `rounding` is per-corner so cards that sit against each other can square
 /// off their facing edges and read as one surface — see [`card_rounding`].
 pub fn card_frame(metrics: Metrics, fill: Color32, padding: egui::Margin, rounding: Rounding) -> egui::Frame {
+    if broadcast::active() {
+        return egui::Frame::none().fill(theme::card_fill(fill)).rounding(0.0).inner_margin(padding);
+    }
     // Under Instrument the card is separated from the track by an edge rather
     // than by a shadow, and its fill backs toward opaque so that edge reads as
     // a bezel instead of a wire frame — see `theme::card_fill`.
@@ -445,7 +409,7 @@ pub fn row_stripe(odd: bool) -> Option<Color32> {
     if theme::is_instrument() {
         return None;
     }
-    odd.then_some(Color32::from_white_alpha(3))
+    odd.then_some(theme::colours().stripe)
 }
 
 /// A symmetric margin in scaled pixels.
@@ -506,7 +470,7 @@ pub fn paint_position_plate(
 /// survives being glanced at on the way into the pits. Everything steppable
 /// sits on one of these; everything read-only stays flat on the row.
 pub fn paint_control_plate(ui: &Ui, rect: Rect, rounding: f32) {
-    paint_control_plate_filled(ui, rect, rounding, CONTROL_PLATE);
+    paint_control_plate_filled(ui, rect, rounding, theme::colours().control);
 }
 
 /// A control plate in a color of its own — see [`paint_control_plate`].

@@ -14,11 +14,13 @@
 use egui::{Color32, Pos2, Rect, RichText, Ui};
 use iracing_telem::flags::TrackLocation;
 
+mod broadcast;
+
 use super::theme;
 use super::{
-    ACCENT, Metrics, PLAYER_PLATE, PLAYER_ROW_FILL, POSITION_PLATE, WIND, class_accent, elide_to_width, format_clock,
-    format_irating, format_short_lap_time, hairline, icons, lap_text, margin, paint_text, parse_hex_color, readout,
-    row_stripe, text_primary, text_secondary, text_tertiary, text_width, tint,
+    ACCENT, Metrics, WIND, class_accent, elide_to_width, format_clock, format_irating, format_short_lap_time, hairline,
+    icons, lap_text, margin, paint_text, parse_hex_color, readout, row_stripe, text_primary, text_secondary,
+    text_tertiary, text_width, tint,
 };
 use crate::config::RelativeConfig;
 use crate::telemetry::snapshot::{CarSnapshot, RelativeMeta, TelemetrySnapshot, WeatherSnapshot};
@@ -280,6 +282,11 @@ pub fn draw(
                                                 RowContext {
                                                     odd: i % 2 == 1,
                                                     class_count,
+                                                    class_name: snapshot
+                                                        .standings
+                                                        .iter()
+                                                        .find(|entry| entry.car_idx == car.car_idx)
+                                                        .map_or("", |entry| entry.car_class_short_name.as_ref()),
                                                     first: i == 0,
                                                     show_flags: options.show_flags,
                                                     marked,
@@ -299,7 +306,7 @@ pub fn draw(
             for (car, row_rect) in rows.iter().zip(card.inner) {
                 let slot = Rect::from_min_size(
                     egui::pos2(gutter_rect.left(), row_rect.top()),
-                    metrics.vec2(GUTTER_WIDTH, ROW_HEIGHT),
+                    egui::vec2(metrics.px(GUTTER_WIDTH), row_rect.height()),
                 );
                 let marked = car.cust_id.and_then(|id| options.danger.get(&id).copied());
                 draw_status_marker(ui, metrics, car, slot, options.show_off_tracks);
@@ -438,6 +445,7 @@ fn draw_header(ui: &mut Ui, metrics: Metrics, meta: &RelativeMeta, weather: Weat
 struct RowContext<'a> {
     odd: bool,
     class_count: usize,
+    class_name: &'a str,
     first: bool,
     show_flags: bool,
     /// This driver's standing danger mark, drawn into the row itself — see
@@ -450,7 +458,10 @@ struct RowContext<'a> {
 /// Draws one car's row and returns the rectangle it occupied, so the caller
 /// can align a gutter marker to it.
 fn draw_car_row(ui: &mut Ui, metrics: Metrics, car: &CarSnapshot, row: RowContext<'_>) -> Rect {
-    let RowContext { odd, class_count, first, show_flags, marked, config } = row;
+    if super::broadcast::active() {
+        return broadcast::draw_row(ui, metrics, car, row);
+    }
+    let RowContext { odd, class_count, first, show_flags, marked, config, .. } = row;
     let in_pits = matches!(car.track_location, TrackLocation::InPitStall | TrackLocation::ApproachingPits);
     let flag_slot = if show_flags { flag_slot() } else { 0.0 };
     // The name column starts where the number would, when the number is off:
@@ -470,8 +481,8 @@ fn draw_car_row(ui: &mut Ui, metrics: Metrics, car: &CarSnapshot, row: RowContex
     // continuous table geometry.
     if car.is_focus {
         let (focus_rect, radius) =
-            if theme::is_instrument() { (rect, 0.0) } else { (rect.shrink2(metrics.vec2(0.0, 2.0)), metrics.px(6.0)) };
-        ui.painter().rect_filled(focus_rect, radius, PLAYER_ROW_FILL);
+            if theme::is_instrument() { (rect, 0.0) } else { (rect.shrink2(metrics.vec2(0.0, 2.0)), metrics.px(3.0)) };
+        ui.painter().rect_filled(focus_rect, radius, theme::colours().player_row);
     } else {
         if let Some(stripe) = row_stripe(odd) {
             ui.painter().rect_filled(rect, egui::Rounding::ZERO, stripe);
@@ -492,7 +503,7 @@ fn draw_car_row(ui: &mut Ui, metrics: Metrics, car: &CarSnapshot, row: RowContex
     }
     // A near-white focus tile identifies the player independently of class
     // and lap colours. The shared painter preserves Instrument's position rail.
-    let plate_fill = if car.is_focus { PLAYER_PLATE } else { POSITION_PLATE };
+    let plate_fill = if car.is_focus { theme::colours().player_plate } else { theme::colours().position_plate };
     if config.ordered_columns() == crate::config::RelativeColumn::ALL {
         super::paint_position_plate(
             ui,
@@ -600,7 +611,7 @@ fn draw_ordered_columns(
                 ui.painter().rect_filled(
                     cell.shrink2(metrics.vec2(2.0, 3.0)),
                     metrics.px(3.0),
-                    if car.is_focus { PLAYER_PLATE } else { POSITION_PLATE },
+                    if car.is_focus { theme::colours().player_plate } else { theme::colours().position_plate },
                 );
                 ui.painter().rect_filled(Rect::from_min_size(cell.min, metrics.vec2(2.0, ROW_HEIGHT)), 0.0, accent);
                 paint_numeric_text(
@@ -780,12 +791,16 @@ fn draw_row_trailing(ui: &mut Ui, metrics: Metrics, car: &CarSnapshot, rect: Rec
     }
 }
 
-/// Supporting rating and trend on a quiet surface; the short licence-colour
-/// marker preserves licence information without outlining every value.
+/// Supporting rating and trend. Normal outlines the entire badge with the
+/// driver's licence-class colour.
 fn draw_irating_badge(ui: &Ui, metrics: Metrics, car: &CarSnapshot, right_center: Pos2, dimmed: bool) {
     let rating = format_irating(car.irating);
     let delta = car.irating_change_estimate.map(|change| {
-        (format!("{:.0}", change.abs()), change >= 0.0, if change >= 0.0 { theme::signal() } else { theme::alert() })
+        (
+            format!("{:.0}", change.abs()),
+            change >= 0.0,
+            if change >= 0.0 { theme::colours().rating_gain } else { theme::colours().rating_loss },
+        )
     });
 
     // See [`BADGE_WIDTH`] for why the two widths differ. Named, because the
@@ -796,18 +811,23 @@ fn draw_irating_badge(ui: &Ui, metrics: Metrics, car: &CarSnapshot, right_center
         egui::pos2(right_center.x - width, right_center.y - height / 2.0),
         egui::vec2(width, height),
     );
-    let rounding = metrics.px(5.0);
-    ui.painter().rect_filled(rect, rounding, Color32::from_white_alpha(if dimmed { 4 } else { 9 }));
-    let marker = Rect::from_min_max(
-        egui::pos2(rect.left(), rect.top() + metrics.px(8.0)),
-        egui::pos2(rect.left() + metrics.px(2.0), rect.bottom() - metrics.px(8.0)),
-    );
+    let rounding = metrics.px(2.0);
     ui.painter().rect_filled(
-        marker,
-        metrics.px(1.0),
-        tint(parse_hex_color(&car.license_color), if dimmed { 100 } else { 230 }),
+        rect,
+        rounding,
+        theme::with_alpha(theme::colours().rating, if dimmed { 185 } else { 255 }),
     );
-    let value_color = if dimmed { text_tertiary() } else { text_secondary() };
+    if theme::visual_theme() == theme::VisualTheme::Normal {
+        ui.painter().rect_stroke(
+            rect,
+            rounding,
+            egui::Stroke::new(
+                metrics.px(1.5),
+                tint(parse_hex_color(&car.license_color), if dimmed { 140 } else { 255 }),
+            ),
+        );
+    }
+    let value_color = theme::colours().rating_text;
     match delta {
         Some((delta_text, is_gain, delta_color)) => {
             paint_text(
