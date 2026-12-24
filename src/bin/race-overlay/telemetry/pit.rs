@@ -12,8 +12,13 @@
 //! armed when nothing at all is armed, on the one lap where being wrong is
 //! expensive.
 
+use std::sync::Arc;
+
 use iracing_telem::flags::PitCommand;
 use serde::{Deserialize, Serialize};
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, RegisterWindowMessageA, SendNotifyMessageA};
+use windows::core::s;
 
 /// A local UI intent belongs to the live session in which it was made.
 /// Expire it during telemetry outages instead of arming an old fuel/tyre
@@ -84,6 +89,18 @@ impl Corner {
     }
 }
 
+/// One compound the player's car can fit, from the session's own list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TyreOption {
+    /// The sim's zero-based `TireIndex`, which `PitSvTireCompound` reports in
+    /// and [`PitRequest::SetCompound`] asks in.
+    pub index: i16,
+    /// What to call it on screen — see
+    /// [`super::session_info::DriverInfo::tyre_options`].
+    pub name: Arc<str>,
+    pub wet: bool,
+}
+
 /// What iRacing currently has armed for the next stop, read back every tick.
 ///
 /// Pressures are kPa. Note that `dpLFTireColdPress` and friends are labelled
@@ -125,13 +142,12 @@ pub struct PitService {
     pub tyre_pressures_kpa: [f32; 4],
     /// Which compound the next stop will fit, as `PitSvTireCompound` reports
     /// it — `0` for the car's first compound, `1` for its second, and so on.
-    /// `None` for a car that doesn't publish it.
-    ///
-    /// A readout and never a control: iRacing's pit-command broadcast has no
-    /// compound mode (see [`PitCommand`] — every variant it has is here in
-    /// [`commands_for`]), so this can be shown but not set. The driver changes
-    /// it in the sim's own black box, and this says what they changed it to.
+    /// `None` for a car that doesn't publish it. Set with
+    /// [`PitRequest::SetCompound`].
     pub pending_tyre_compound: Option<i32>,
+    /// Which compound is on the car now, from `PlayerTireCompound`, in the
+    /// same index space.
+    pub fitted_tyre_compound: Option<i32>,
     pub tearoff_armed: bool,
     pub fast_repair_armed: bool,
     /// Fast repairs left this session. `255` is iRacing's "unlimited".
@@ -165,6 +181,16 @@ impl PitService {
     #[must_use]
     pub fn all_tyres_armed(&self) -> bool {
         self.tyres_armed.iter().all(|armed| *armed)
+    }
+
+    /// Whether the next stop fits a different compound from the one on the car.
+    ///
+    /// Needs a tyre ticked as well: a compound picked for a stop that changes
+    /// no tyres is a preference and goes nowhere.
+    #[must_use]
+    pub fn changing_compound(&self) -> bool {
+        self.tyres_armed.contains(&true)
+            && matches!((self.fitted_tyre_compound, self.pending_tyre_compound), (Some(on), Some(next)) if on != next)
     }
 
     /// This corner's armed cold pressure, in kPa.
@@ -214,6 +240,12 @@ pub enum PitRequest {
     },
     SetTearoff(bool),
     SetFastRepair(bool),
+    /// Fit this compound at the next stop, by its zero-based
+    /// [`TyreOption::index`].
+    ///
+    /// Last on purpose: requests cross the sync wire by position, and an
+    /// older overlay still reads every variant above this one correctly.
+    SetCompound(i16),
 }
 
 /// Turns one user intent into the broadcast messages that carry it out.
@@ -225,6 +257,10 @@ pub enum PitRequest {
 ///
 /// `current` is the sim's last reported state, which is what the re-arm is
 /// rebuilt from; passing stale state would re-arm the wrong corners.
+///
+/// A compound is the one request this can't finish alone. `iracing-telem` has
+/// no command for it, so [`broadcast_compound`] sends that half and this
+/// returns only the tyre ticks that have to follow it.
 #[must_use]
 pub fn commands_for(request: PitRequest, current: &PitService) -> Vec<PitCommand> {
     match request {
@@ -248,7 +284,51 @@ pub fn commands_for(request: PitRequest, current: &PitService) -> Vec<PitCommand
         PitRequest::SetTearoff(false) => vec![PitCommand::ClearWS],
         PitRequest::SetFastRepair(true) => vec![PitCommand::FastRepair],
         PitRequest::SetFastRepair(false) => vec![PitCommand::ClearFR],
+        // Picking a compound isn't known to tick any tyres, and wets chosen
+        // for a stop that changes no tyres would never go on. All four,
+        // because nobody wants wets on one axle. Going back to what is already
+        // fitted needs no new tyres, and leaves the ticks alone.
+        PitRequest::SetCompound(index) if current.fitted_tyre_compound == Some(i32::from(index)) => Vec::new(),
+        PitRequest::SetCompound(_) => commands_for(PitRequest::SetAllTyres(true), current),
     }
+}
+
+/// `irsdk_BroadcastPitCommand` in iRacing's `irsdk_defines.h`.
+const BROADCAST_PIT_COMMAND: usize = 9;
+
+/// `irsdk_PitCommand_TC`, "change tire compound", in the same header.
+///
+/// Added after `iracing-telem` 0.2.1 was written: its `PitCommand` stops at
+/// `ClearFuel`, one short of this, and it has no way to send a raw number.
+const PIT_COMMAND_COMPOUND: usize = 12;
+
+/// The message parameters that ask iRacing for compound `index`.
+///
+/// Packed as the SDK's `irsdk_broadcastMsg` does: the message type in the low
+/// word, the pit command in the high one, and its parameter alongside.
+fn compound_message(index: i16) -> (WPARAM, LPARAM) {
+    (WPARAM(BROADCAST_PIT_COMMAND | (PIT_COMMAND_COMPOUND << 16)), LPARAM(isize::from(index)))
+}
+
+/// Asks iRacing to fit compound `index` at the next stop.
+///
+/// Takes the zero-based `TireIndex`. The chat macro for the same thing,
+/// `#tc`, counts from one.
+///
+/// # Errors
+/// Returns the Windows error if the message could not be posted. iRacing
+/// declining it is not an error and can only be seen in
+/// [`PitService::pending_tyre_compound`].
+pub fn broadcast_compound(index: i16) -> windows::core::Result<()> {
+    // SAFETY: the name is a NUL-terminated literal.
+    let message = unsafe { RegisterWindowMessageA(s!("IRSDK_BROADCASTMSG")) };
+    if message == 0 {
+        return Err(windows::core::Error::from_thread());
+    }
+    let (wparam, lparam) = compound_message(index);
+    // SAFETY: a registered message carrying two plain integers. It hands over
+    // no pointers, and `SendNotifyMessageA` does not wait on any receiver.
+    unsafe { SendNotifyMessageA(HWND_BROADCAST, message, wparam, lparam) }
 }
 
 /// Clears every tyre, then re-arms all but `dropped` at their current
@@ -498,6 +578,44 @@ mod tests {
         let service = armed([true; 4], [159.0; 4]);
         let commands = commands_for(PitRequest::SetAllTyres(false), &service);
         assert!(matches!(commands.as_slice(), [PitCommand::ClearTires]));
+    }
+
+    fn on_compound(fitted: Option<i32>, pending: Option<i32>, tyres: [bool; 4]) -> PitService {
+        PitService { fitted_tyre_compound: fitted, pending_tyre_compound: pending, ..armed(tyres, [160.0; 4]) }
+    }
+
+    #[test]
+    fn a_different_compound_ticks_all_four_and_the_fitted_one_ticks_none() {
+        let all = "[LF(None), RF(None), LR(None), RR(None)]";
+        let on_dries = on_compound(Some(0), Some(0), [false; 4]);
+        assert_eq!(format!("{:?}", commands_for(PitRequest::SetCompound(1), &on_dries)), all);
+        // Backing out of wets already asked for: the tyre ticks are the
+        // driver's, and may have been there before the compound was.
+        let wets_pending = on_compound(Some(0), Some(1), [true; 4]);
+        assert!(commands_for(PitRequest::SetCompound(0), &wets_pending).is_empty());
+        // Not knowing what is fitted must not leave the wets in the pit box.
+        let unknown = on_compound(None, Some(0), [false; 4]);
+        assert_eq!(format!("{:?}", commands_for(PitRequest::SetCompound(1), &unknown)), all);
+    }
+
+    #[test]
+    fn a_compound_only_changes_with_tyres_to_carry_it() {
+        assert!(on_compound(Some(0), Some(1), [true; 4]).changing_compound());
+        assert!(!on_compound(Some(0), Some(1), [false; 4]).changing_compound(), "no tyres ticked");
+        assert!(!on_compound(Some(1), Some(1), [true; 4]).changing_compound(), "same again");
+        assert!(!on_compound(None, Some(1), [true; 4]).changing_compound(), "fitted unknown");
+    }
+
+    /// `MAKELONG(irsdk_BroadcastPitCommand, irsdk_PitCommand_TC)`, checked
+    /// against how the crate packs the neighbouring pit command.
+    #[test]
+    fn the_compound_message_is_packed_like_the_sdks_own() {
+        let (wparam, lparam) = compound_message(1);
+        assert_eq!((wparam.0, lparam.0), (0x000C_0009, 1));
+
+        let (kind, (mode, _)) = iracing_telem::flags::BroadcastMsg::PitCommand(PitCommand::ClearFuel).params();
+        assert_eq!(usize::try_from(kind), Ok(BROADCAST_PIT_COMMAND));
+        assert_eq!(usize::try_from(mode), Ok(PIT_COMMAND_COMPOUND - 1), "the SDK numbers it straight after this");
     }
 
     #[test]

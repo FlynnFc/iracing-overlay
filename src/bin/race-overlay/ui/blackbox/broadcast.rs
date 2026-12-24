@@ -125,6 +125,12 @@ fn presentation(kind: &RowKind, note: Option<&str>) -> ControlPresentation {
             step: true,
             armed: *armed,
         },
+        RowKind::Compound { name, changing, .. } => ControlPresentation {
+            value: format!("{name}{}", if *changing { " / CHANGE" } else { "" }),
+            toggle: true,
+            step: false,
+            armed: *changing,
+        },
     }
 }
 

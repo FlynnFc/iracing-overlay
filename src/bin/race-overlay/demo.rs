@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use iracing_telem::flags::TrackLocation;
 
-use crate::telemetry::pit::PitService;
+use crate::telemetry::pit::{PitService, TyreOption};
 use crate::telemetry::snapshot::{
     Approaching, CarAdjustments, CarSnapshot, ClassSection, EnduranceMeta, FasterClassSnapshot, Penalty, RadarCar,
     RadarSide, RadarSnapshot, RelativeMeta, Seat, SessionKind, StandingsEntry, TelemetrySnapshot, TrackWetness,
@@ -145,7 +145,9 @@ pub fn snapshot() -> TelemetrySnapshot {
             fuel_per_lap_litres: Some(2.94),
             tyres_armed: [true; 4],
             tyre_pressures_kpa: [159.0; 4],
-            pending_tyre_compound: Some(0),
+            // Already on wets, matching `on_wet_tyres` above.
+            pending_tyre_compound: Some(1),
+            fitted_tyre_compound: Some(1),
             tearoff_armed: true,
             fast_repair_armed: false,
             fast_repairs_available: 0,
@@ -153,6 +155,11 @@ pub fn snapshot() -> TelemetrySnapshot {
             on_pit_road: false,
             refuel_target_litres: None,
         },
+        // What every GT3 publishes.
+        tyre_options: Arc::from([
+            TyreOption { index: 0, name: Arc::from("DRY"), wet: false },
+            TyreOption { index: 1, name: Arc::from("WET"), wet: true },
+        ]),
         tyres: tyres(),
         pit_model: crate::telemetry::pit_model::PitModel::default(),
         fuel_use: crate::telemetry::snapshot::FuelUse { used_this_lap_litres: Some(1.4), lap_fraction: Some(0.5) },
@@ -459,7 +466,11 @@ fn standings() -> Vec<StandingsEntry> {
                 class_position: row.class_position,
                 car_idx,
                 driver_name: Arc::from(row.name),
-                car_number: Arc::from(if row.name == "Driver 11" { "42".to_owned() } else { (car_idx + 1).to_string() }),
+                car_number: Arc::from(if row.name == "Driver 11" {
+                    "42".to_owned()
+                } else {
+                    (car_idx + 1).to_string()
+                }),
                 license_color: Arc::from(if row.class_position % 3 == 0 { LIC_A } else { LIC_B }),
                 car_screen_name: Arc::from(row.car),
                 irating: row.irating,
@@ -1040,6 +1051,27 @@ pub fn apply_state(snapshot: &mut TelemetrySnapshot, state: &str) {
             snapshot.weather.declared_wet = false;
             snapshot.weather.on_wet_tyres = false;
             snapshot.weather.track_wetness = Some(TrackWetness::Dry);
+            snapshot.pit_service.fitted_tyre_compound = Some(0);
+            snapshot.pit_service.pending_tyre_compound = Some(0);
+        }
+        // Rain arriving on slicks, with wets called for the next stop.
+        "wets-next" => {
+            snapshot.weather.on_wet_tyres = false;
+            snapshot.pit_service.fitted_tyre_compound = Some(0);
+            snapshot.pit_service.pending_tyre_compound = Some(1);
+            snapshot.pit_service.tyres_armed = [true; 4];
+        }
+        // The other way, on a drying track.
+        "dries-next" => {
+            snapshot.weather.precip_now = None;
+            snapshot.pit_service.fitted_tyre_compound = Some(1);
+            snapshot.pit_service.pending_tyre_compound = Some(0);
+            snapshot.pit_service.tyres_armed = [true; 4];
+        }
+        "one-compound" => {
+            snapshot.tyre_options = Arc::from([TyreOption { index: 0, name: Arc::from("HARD"), wet: false }]);
+            snapshot.pit_service.fitted_tyre_compound = Some(0);
+            snapshot.pit_service.pending_tyre_compound = Some(0);
         }
         unknown => println!("note: --demo-state={unknown} is not a state; ignoring it"),
     }

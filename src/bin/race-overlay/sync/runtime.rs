@@ -278,6 +278,11 @@ impl TeamSync {
         }
         let Some((policy, requester)) = self.state.tyre_policy() else { return };
         let take = policy.tyres_this_stop(snap.tyres.lowest_remaining_pct());
+        // A policy is about tread. It must not untick the wets the driver has
+        // just called for because the slicks still have plenty left.
+        if !take && snap.pit_service.changing_compound() {
+            return;
+        }
         let requester = requester.to_owned();
         self.pending_writes.push((requester, PitRequest::SetAllTyres(take)));
     }

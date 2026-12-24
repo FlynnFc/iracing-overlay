@@ -64,7 +64,8 @@ Windows apps for iRacing, written in Rust:
     and range; turn the wheel to change the amount, press to arm or skip.
     Auto Fuel owns the amount while enabled), Tires (each corner's
     pressure to set over what came off it at the last stop: the tread as
-    three bars, wear, hot pressure), Pit Window (which lap to box on, with
+    three bars, wear, hot pressure; and, on a car with a choice, which
+    compound goes on), Pit Window (which lap to box on, with
     the traffic and the fuel saving each lap either side would cost), In-Car
     (brake bias as a bar, ABS, TC, map, dash page) and Weather. Every control
     the wheel reaches can be clicked too.
@@ -256,6 +257,27 @@ programs when the overlay starts** to get the same from double-clicking
   temperature at each tread position, judged against the tyre's own mean, or
   `"wear"` for the tread remaining at each. Also on the settings window's
   Black box page.
+
+  **Wets and slicks.** On a car with more than one compound, the Tires page
+  has a compound button. Press it to move to the next one, `DRY` or `WET` on
+  most cars. The overlay asks iRacing for that compound and ticks all four
+  tyres, because a compound picked with no tyres ticked never goes on. The
+  button fills when the next stop will change what is on the car, and it
+  always shows what iRacing's own pit box holds, so if the sim turns a change
+  down the button does not move. Going back to the compound already fitted
+  leaves the tyre ticks as they are; clear them with **All four** if you no
+  longer want tyres. From the wheel it is the last control on the page, one
+  step back from **All four**, and only a press changes it. It is hidden for
+  a crew member watching the car, and on a car with one compound. A team
+  tyre policy will not untick tyres while a compound change is waiting.
+
+  **Pit window stop times.** The Pit Window prices a stop from the pit lane
+  time measured in your car plus the service. iRacing's default rules fuel a
+  sports car first and change its tyres after; under its IMSA, NEC and DTM
+  rules both happen at once. The overlay reads which rules the session runs.
+  Four tyres count as 20 seconds on a sports car (7.5 under DTM rules), which
+  is iRacing's figure for GT3, prototypes and GT Cup cars. GT4 and touring
+  cars take longer, 35 and 40 seconds, so their stops are priced short.
 
   `[standings] show_stint_laps` (`true`) prints each car's current stint
   length, in laps, beside its stint bar in the strategy band. The **Stops**

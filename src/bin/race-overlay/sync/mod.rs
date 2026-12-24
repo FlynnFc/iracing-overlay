@@ -315,6 +315,17 @@ mod tests {
         snap.pit_service.on_pit_road = true;
         driver.update(&config, Some(&snap), Instant::now());
         assert_eq!(driver.take_pit_writes().len(), 1, "each entry decides afresh");
+
+        // It rains. The driver has called for wets, and a policy about tread
+        // must not send them back out on slicks.
+        snap.pit_service.on_pit_road = false;
+        driver.update(&config, Some(&snap), Instant::now());
+        snap.pit_service.on_pit_road = true;
+        snap.pit_service.tyres_armed = [true; 4];
+        snap.pit_service.fitted_tyre_compound = Some(0);
+        snap.pit_service.pending_tyre_compound = Some(1);
+        driver.update(&config, Some(&snap), Instant::now());
+        assert!(driver.take_pit_writes().is_empty(), "the wets stay ticked");
     }
 
     /// The safety property the whole crew-chief write path turns on: a pit

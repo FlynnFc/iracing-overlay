@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use iracing_telem::{Client, DataUpdateResult, Session, Var};
 
-use super::session_info::{ResultsPosition, SessionInfoYaml};
+use super::session_info::{ResultsPosition, SessionInfoYaml, recover_utf8};
 
 const CONNECT_WAIT: Duration = Duration::from_secs(60);
 const CONNECT_STEP: Duration = Duration::from_millis(500);
@@ -192,7 +192,7 @@ impl YamlState {
         }
         self.update = Some(update);
         // SAFETY: forwards this function's contract; this copies the SDK YAML.
-        let yaml = unsafe { session.session_info() };
+        let yaml = recover_utf8(unsafe { session.session_info() });
         if let Ok(info) = SessionInfoYaml::parse(&yaml) {
             self.cars = classification(&info, session_num);
             self.parse_failed = false;

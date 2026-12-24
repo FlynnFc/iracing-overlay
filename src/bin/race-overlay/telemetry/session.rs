@@ -17,7 +17,7 @@ use iracing_telem::{Client, DataUpdateResult, Session, Value, Var};
 
 use super::session_info::{
     ResultsPosition, SessionInfoYaml, SessionResults, parse_incident_limit, parse_percent, parse_session_laps,
-    parse_session_seconds, parse_track_length,
+    parse_session_seconds, parse_track_length, recover_utf8,
 };
 use super::snapshot::{Approaching, EnduranceMeta, FasterClassSnapshot, Seat, SessionKind, is_lone_qualifying};
 use super::snapshot::{
@@ -153,7 +153,7 @@ pub fn dump_session_info(wait: Duration) -> anyhow::Result<String> {
         );
     };
     // SAFETY: see `run`.
-    Ok(unsafe { session.session_info() })
+    Ok(recover_utf8(unsafe { session.session_info() }))
 }
 
 /// Prints every variable the live session publishes, whatever its name.
@@ -547,6 +547,13 @@ unsafe fn send_pit_requests(
     while let Ok(request) = requests.try_recv() {
         if !request.is_current(std::time::Instant::now(), identity) {
             continue;
+        }
+        // Ahead of its tyre ticks, so there is no moment where the sim holds a
+        // tyre change on the old compound.
+        if let pit::PitRequest::SetCompound(index) = request.request
+            && let Err(err) = pit::broadcast_compound(index)
+        {
+            println!("note: could not send the tyre compound to iRacing ({err})");
         }
         for command in pit::commands_for(request.request, service) {
             // SAFETY: forwarding this function's contract; `broadcast_msg`
@@ -1533,6 +1540,11 @@ struct SessionInfoCache {
     /// the YAML names none, which sends [`tyre_compound_of`] to the D/W
     /// convention instead.
     tyre_letter_by_index: HashMap<i32, char>,
+    /// The same list as the Tires page offers it; see
+    /// [`session_info::DriverInfo::tyre_options`].
+    tyre_options: Arc<[pit::TyreOption]>,
+    /// How this session's rules have a stop serviced.
+    pit_rules: pit_model::PitRules,
     /// Each car's qualifying result, `car_idx` → (overall slot, class slot),
     /// both 1-based. The starting grid, in effect: it orders the field while
     /// it forms up, and it is the change baseline that survives joining
@@ -1564,7 +1576,7 @@ impl SessionInfoCache {
         self.last_update = Some(update);
 
         // SAFETY: forwarding `refresh`'s own contract.
-        let yaml = unsafe { session.session_info() };
+        let yaml = recover_utf8(unsafe { session.session_info() });
         match SessionInfoYaml::parse(&yaml) {
             Ok(info) => {
                 self.valid_update = Some(update);
@@ -1628,6 +1640,12 @@ impl SessionInfoCache {
                 self.pit_stall_pct = info.driver_info.driver_pit_trk_pct;
                 self.track_length_m = parse_track_length(&info.weekend_info.track_length);
                 self.tank_capacity_litres = info.driver_info.tank_capacity_litres();
+                self.tyre_options = info.driver_info.tyre_options();
+                self.pit_rules = pit_model::PitRules::new(
+                    info.weekend_info.category.as_deref(),
+                    info.weekend_info.car_rules.as_deref(),
+                    info.driver_info.driver_car_fuel_max_ltr,
+                );
             }
             Err(err) => {
                 self.valid_update = None;
@@ -2644,7 +2662,7 @@ unsafe fn build_snapshot(
     if let Some(transit) = trackers.pit_loss.update(phase, session_time_secs, me_lap_fraction, pace_secs) {
         println!("note: pit lane transit measured at {transit:.1}s");
     }
-    let pit_model = trackers.pit_loss.model();
+    let pit_model = info.pit_rules.apply(trackers.pit_loss.model());
     let under_caution = Flags::from_bits_truncate(i32_of_opt(&vars.session_flags).unwrap_or(0).cast_unsigned())
         .intersects(Flags::YELLOW | Flags::YELLOW_WAVING | Flags::CAUTION | Flags::CAUTION_WAVING | Flags::RED);
     trackers.scoring_gaps.update(session_time_secs, info, session_num);
@@ -2726,6 +2744,7 @@ unsafe fn build_snapshot(
         tyres_armed: std::array::from_fn(|i| flag_of(&bb.tyre_change[i])),
         tyre_pressures_kpa: std::array::from_fn(|i| f32_of_opt(&bb.tyre_pressure[i]).unwrap_or(0.0)),
         pending_tyre_compound: i32_of_opt(&bb.tyre_compound),
+        fitted_tyre_compound: i32_of_opt(&vars.player_tyre_compound).filter(|index| *index >= 0),
         tearoff_armed: flag_of(&bb.tearoff),
         fast_repair_armed: flag_of(&bb.fast_repair_armed),
         fast_repairs_available: i32_of_opt(&bb.fast_repairs_available).unwrap_or(0),
@@ -2824,6 +2843,7 @@ unsafe fn build_snapshot(
         weather,
         pit_projection,
         pit_service,
+        tyre_options: Arc::clone(&info.tyre_options),
         tyres,
         adjustments,
         fuel_use: crate::telemetry::snapshot::FuelUse {

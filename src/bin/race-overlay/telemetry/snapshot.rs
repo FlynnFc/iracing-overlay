@@ -911,6 +911,9 @@ pub struct TelemetrySnapshot {
     /// What iRacing has armed for the next stop. Read back every tick and
     /// rendered as-is — see [`super::pit`].
     pub pit_service: super::pit::PitService,
+    /// The compounds the player's car can fit, in the sim's own order. Empty
+    /// where the session doesn't list them.
+    pub tyre_options: Arc<[super::pit::TyreOption]>,
     pub tyres: TyreInfo,
     pub adjustments: CarAdjustments,
     /// This lap's fuel burn against the clock; see [`FuelUse`].

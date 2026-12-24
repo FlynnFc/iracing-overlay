@@ -27,8 +27,8 @@
 //!
 //! Nothing here renders local intent: see [`crate::telemetry::pit`].
 
-mod fuel_service;
 mod broadcast;
+mod fuel_service;
 pub mod pages;
 mod stints;
 
@@ -277,6 +277,8 @@ const TILE_ARROW_SIZE: f32 = 28.0;
 /// The whole-set control between the rear wheels.
 const ALL_FOUR_SIZE: (f32, f32) = (150.0, 40.0);
 const ALL_FOUR_TEXT_SIZE: f32 = 16.0;
+/// Between the whole-set plate and the compound's under it.
+const COMPOUND_GAP: f32 = 8.0;
 
 /// A control plate's corner radius, on its leading edge only.
 const PLATE_ROUNDING: f32 = 3.0;
@@ -529,6 +531,9 @@ pub enum Control {
     Tyre(crate::telemetry::pit::Corner),
     /// Tick or untick all four corners in one press.
     AllTyres,
+    /// Which compound the next stop fits. A press moves to the car's next one
+    /// and ticks all four tyres to carry it.
+    Compound,
     Tearoff,
     FastRepair,
     /// Ours, not the sim's: keep the fuel load topped to the finish. A press
@@ -600,13 +605,16 @@ pub enum RowKind {
     /// sets its pressure. Splitting them cost two cursor stops per corner,
     /// eight on the way into the pit lane.
     Corner { armed: bool, pressure_kpa: i16, control: Control },
+    /// The compound in the sim's pit box, by name; whether the next stop will
+    /// change to it; and the index a press asks for instead.
+    Compound { name: String, wet: bool, changing: bool, next: i16 },
 }
 
 impl RowKind {
     /// Whether the cursor can land here. Readings can't be changed, so
     /// stopping on one would be a dead end the driver has to click past.
     fn is_selectable(&self) -> bool {
-        matches!(self, Self::Toggle { .. } | Self::Stepper { .. } | Self::Fuel { .. } | Self::Corner { .. })
+        !matches!(self, Self::Static { .. })
     }
 
     #[must_use]
@@ -617,6 +625,7 @@ impl RowKind {
             }
             Self::Static { .. } => None,
             Self::Fuel { .. } => Some(Control::Fuel),
+            Self::Compound { .. } => Some(Control::Compound),
         }
     }
 }
@@ -670,11 +679,12 @@ pub enum Shape {
     /// between the axles where the car's body would be.
     ///
     /// `controls` runs `[all four, LF, RF, LR, RR]`, so the cursor takes the
-    /// set-wide control first and then reads across the axles.
+    /// set-wide control first and then reads across the axles. A sixth, the
+    /// compound, follows them where the car has a choice of tyre.
     Corners {
-        /// Which compound the next stop will fit; see
+        /// What the next stop will fit, by name; see
         /// [`PitService::pending_tyre_compound`].
-        compound: Option<i32>,
+        compound: Option<String>,
         /// What came off each wheel at the last stop, in `Corner::ALL` order;
         /// `None` for a corner with no stop behind it yet.
         readouts: Box<[Option<TyreReadout>; 4]>,
@@ -849,12 +859,21 @@ pub enum Click {
     Page(Page),
     /// A control, by its index in [`PageLayout::controls`], and what the
     /// click asks of it — a toggle on a plate, a step on a chevron.
-    Control { index: usize, action: Action },
+    Control {
+        index: usize,
+        action: Action,
+    },
     /// A danger mark set or cleared from a Relative row's right-click menu —
     /// `None` clears it. Applied to the config by the app, not the black box.
     /// See `plans/danger-drivers.md`.
-    Danger { cust_id: u32, level: Option<crate::config::DangerLevel> },
-    HandoverReady { key: crate::sync::protocol::HandoverKey, ready: bool },
+    Danger {
+        cust_id: u32,
+        level: Option<crate::config::DangerLevel>,
+    },
+    HandoverReady {
+        key: crate::sync::protocol::HandoverKey,
+        ready: bool,
+    },
 }
 
 /// The panel's own state: which page, where the cursor is, and how far the
@@ -1549,31 +1568,33 @@ pub fn draw(
             }
             if super::broadcast::active() {
                 broadcast::body(ui, metrics, layout, cursor, &mut clicks);
-            } else { match &layout.shape {
-                Shape::Rows => draw_rows(ui, metrics, controls, cursor, &mut clicks),
-                Shape::Stints(view) => stints::draw(ui, metrics, view),
-                Shape::Corners { readouts, bars, wear_threshold_pct, .. } => {
-                    draw_corners(ui, metrics, controls, cursor, readouts, *bars, *wear_threshold_pct, &mut clicks);
+            } else {
+                match &layout.shape {
+                    Shape::Rows => draw_rows(ui, metrics, controls, cursor, &mut clicks),
+                    Shape::Stints(view) => stints::draw(ui, metrics, view),
+                    Shape::Corners { readouts, bars, wear_threshold_pct, .. } => {
+                        draw_corners(ui, metrics, controls, cursor, readouts, *bars, *wear_threshold_pct, &mut clicks);
+                    }
+                    Shape::Tiles(tiles) => draw_tiles(ui, metrics, tiles),
+                    Shape::PitWindow { window, this_lap_litres, labels, skip_hint } => {
+                        draw_pit_window(ui, metrics, window, *this_lap_litres, labels, skip_hint.as_deref());
+                        // Control order remains the wheel's order beneath the
+                        // recommendation, including the crew's standing calls.
+                        draw_rows(ui, metrics, controls, cursor, &mut clicks);
+                    }
+                    Shape::Fuel { gauge, fast_repairs, margin_laps } => {
+                        draw_fuel(ui, metrics, controls, cursor, *gauge, fast_repairs, *margin_laps, &mut clicks);
+                    }
                 }
-                Shape::Tiles(tiles) => draw_tiles(ui, metrics, tiles),
-                Shape::PitWindow { window, this_lap_litres, labels, skip_hint } => {
-                    draw_pit_window(ui, metrics, window, *this_lap_litres, labels, skip_hint.as_deref());
-                    // Control order remains the wheel's order beneath the
-                    // recommendation, including the crew's standing calls.
-                    draw_rows(ui, metrics, controls, cursor, &mut clicks);
-                }
-                Shape::Fuel { gauge, fast_repairs, margin_laps } => {
-                    draw_fuel(ui, metrics, controls, cursor, *gauge, fast_repairs, *margin_laps, &mut clicks);
-                }
-            } }
-            // The compound rides on the Tires footer: it is a fact about the
-            // next stop the sim's own black box set, and it belongs with the
-            // note saying when the page applies.
+            }
+            // The compound rides on the Tires footer too: it is a fact about
+            // the next stop, it belongs with the note saying when the page
+            // applies, and a crew member's page has no control showing it.
             let footer = match &layout.shape {
                 Shape::Corners { compound, readouts, .. } => {
                     let mut parts = Vec::new();
                     if let Some(compound) = compound {
-                        parts.push(compound_name(*compound));
+                        parts.push(compound.clone());
                     }
                     parts.push("applies at the next stop".to_owned());
                     parts.push(
@@ -1734,17 +1755,6 @@ fn draw_footer(ui: &mut Ui, metrics: Metrics, note: Option<&str>) {
         egui::Align2::RIGHT_CENTER,
         RichText::new(note).size(metrics.px(FOOTER_SIZE)).color(text_tertiary()),
     );
-}
-
-/// The compound's name: the sim's own two where they are known, numbered
-/// otherwise, because a car with three compounds would otherwise have two of
-/// them called the same thing.
-fn compound_name(compound: i32) -> String {
-    match compound {
-        0 => "DRY".to_owned(),
-        1 => "WET".to_owned(),
-        other => format!("C{other}"),
-    }
 }
 
 /// A column of rows with the cursor running down it.
@@ -2722,7 +2732,21 @@ fn draw_corners(
     }
     ui.add_space(metrics.px(6.0));
     let (band, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), metrics.px(36.0)), egui::Sense::hover());
-    let button = band.shrink2(metrics.vec2(FUEL_SIDE_MARGIN, 0.0));
+    let band = band.shrink2(metrics.vec2(FUEL_SIDE_MARGIN, 0.0));
+    let compound = compound_control(controls);
+    // The same two columns as the wheels below, so the compound sits over the
+    // right-hand pair instead of taking a band of its own.
+    let button = if compound.is_some() { grouped_control_cell(band, 0, 2, metrics.px(8.0)) } else { band };
+    if let Some((index, name, look)) = compound {
+        let cell = grouped_control_cell(band, 1, 2, metrics.px(8.0));
+        draw_compound(ui, metrics, cell, metrics.px(7.0), name, look);
+        if cursor == index {
+            paint_cursor_ring(ui, metrics, cell, metrics.px(7.0));
+        }
+        if hit(ui, cell, "compound", clicks, Click::Control { index, action: Action::Toggle }) {
+            paint_hover(ui, cell, metrics.px(7.0));
+        }
+    }
     if let Some(all) = controls.first() {
         let checked = matches!(all.kind, RowKind::Toggle { checked: true, .. });
         ui.painter().rect_filled(
@@ -2777,6 +2801,51 @@ fn draw_corners(
         }
     }
     ui.add_space(metrics.px(6.0));
+}
+
+/// How the compound control is lit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CompoundLook {
+    wet: bool,
+    changing: bool,
+}
+
+/// The compound control and where the cursor finds it, if the page has one.
+fn compound_control(controls: &[Row]) -> Option<(usize, &str, CompoundLook)> {
+    controls.iter().enumerate().find_map(|(index, row)| match &row.kind {
+        RowKind::Compound { name, wet, changing, .. } => {
+            Some((index, name.as_str(), CompoundLook { wet: *wet, changing: *changing }))
+        }
+        _ => None,
+    })
+}
+
+/// The compound button's surface and lettering.
+///
+/// Filled means the next stop changes the compound: water blue going to wets,
+/// as the Relative's own `WET` tag is, and the usual amber going to anything
+/// else. With no change coming it is an ordinary control, and only the
+/// lettering of a wet keeps the blue.
+fn compound_colours(look: CompoundLook) -> (Color32, Color32) {
+    match (look.changing, look.wet) {
+        (true, true) => (super::WIND, Color32::from_black_alpha(230)),
+        (true, false) if theme::is_instrument() => (theme::caution(), Color32::from_black_alpha(230)),
+        (true, false) => (theme::colours().armed, theme::caution()),
+        (false, true) => (control_surface(), super::WIND),
+        (false, false) => (control_surface(), text_primary()),
+    }
+}
+
+fn draw_compound(ui: &Ui, metrics: Metrics, rect: Rect, rounding: f32, name: &str, look: CompoundLook) {
+    let (fill, ink) = compound_colours(look);
+    ui.painter().rect_filled(rect, rounding, fill);
+    paint_armed_edge(ui, metrics, rect, rounding, look.changing && !look.wet);
+    // A state and not an offer: "change to WET" reads as what a press would do.
+    let text = if look.changing { format!("{name} at next stop") } else { format!("Compound \u{00b7} {name}") };
+    let text = super::elide_to_width(ui, &text, rect.width() - metrics.px(12.0), |text| {
+        RichText::new(text).size(metrics.px(13.0)).strong().color(ink)
+    });
+    paint_text(ui, rect.center(), egui::Align2::CENTER_CENTER, text);
 }
 
 /// Unknown and non-finite readings stay empty, while zero means fully worn.
@@ -2985,6 +3054,17 @@ fn draw_instrument_corners(
         let plate = Rect::from_center_size(centre, metrics.vec2(ALL_FOUR_SIZE.0, ALL_FOUR_SIZE.1));
         if hit(ui, plate, "all-four", clicks, Click::Control { index: 0, action: Action::Toggle }) {
             paint_hover(ui, plate, metrics.px(PLATE_ROUNDING));
+        }
+        // Also about the set, so also on the body, straight under it.
+        if let Some((index, name, look)) = compound_control(controls) {
+            let plate = plate.translate(metrics.vec2(0.0, ALL_FOUR_SIZE.1 + COMPOUND_GAP));
+            draw_compound(ui, metrics, plate, metrics.px(PLATE_ROUNDING), name, look);
+            if cursor == index {
+                paint_cursor_ring(ui, metrics, plate, metrics.px(PLATE_ROUNDING));
+            }
+            if hit(ui, plate, "compound", clicks, Click::Control { index, action: Action::Toggle }) {
+                paint_hover(ui, plate, metrics.px(PLATE_ROUNDING));
+            }
         }
     }
 }
@@ -3350,7 +3430,7 @@ fn draw_row(ui: &mut Ui, metrics: Metrics, row: &Row, style: RowStyle) {
         RowKind::Stepper { value, .. } => draw_stepper(ui, metrics, rect, split, value, style.selected),
         // A wheel belongs in the car's geometry and is never laid out as a
         // row; it reaches this arm only if a page is built wrong.
-        RowKind::Corner { .. } | RowKind::Fuel { .. } => {}
+        RowKind::Corner { .. } | RowKind::Fuel { .. } | RowKind::Compound { .. } => {}
     }
 }
 

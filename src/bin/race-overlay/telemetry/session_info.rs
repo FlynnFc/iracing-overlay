@@ -3,8 +3,12 @@
 //! Shape of the `Session::session_info()` YAML blob, reduced to the fields
 //! this crate's widgets need.
 
+use std::sync::Arc;
+
 use anyhow::Context;
 use serde::{Deserialize, Deserializer};
+
+use super::pit::TyreOption;
 
 /// Parsed session info: only the sections this app reads.
 #[expect(
@@ -73,6 +77,18 @@ pub struct WeekendInfo {
     /// `None` where a YAML omits it.
     #[serde(rename = "SubSessionID", default)]
     pub sub_session_id: Option<u64>,
+    /// The kind of racing: `"SportsCar"`, `"FormulaCar"`, `"Oval"`, or plain
+    /// `"Road"` in a test session.
+    #[serde(rename = "Category", default)]
+    pub category: Option<String>,
+    /// The car rule set the session runs, e.g. `"IMSA"` — it decides how a
+    /// pit stop is serviced; see [`super::pit_model::PitRules`].
+    ///
+    /// An `Option` because iRacing writes the key with nothing after it under
+    /// the default rules, which is most sessions. That is a YAML null, and a
+    /// plain `String` would refuse it and lose the whole document.
+    #[serde(rename = "AltAssetTag", default)]
+    pub car_rules: Option<String>,
     #[serde(rename = "WeekendOptions", default)]
     pub weekend_options: WeekendOptions,
 }
@@ -280,6 +296,30 @@ impl DriverInfo {
         let limit = self.driver_car_max_fuel_pct.filter(|pct| *pct > 0.0 && *pct <= 1.0).unwrap_or(1.0);
         Some(tank * limit)
     }
+
+    /// The compounds the player's car can fit, named for the Tires page.
+    ///
+    /// One dry and one wet are simply `DRY` and `WET`, because the sim's own
+    /// name for a GT3's only slick is `Hard`, which answers a question nobody
+    /// with one slick is asking. A car with more to choose from keeps the
+    /// sim's names.
+    #[must_use]
+    pub fn tyre_options(&self) -> Arc<[TyreOption]> {
+        let is_wet = |tire: &DriverTire| tire.tire_compound_type.to_ascii_lowercase().contains("wet");
+        let one_of_each = matches!(self.driver_tires.as_slice(), [a, b] if is_wet(a) != is_wet(b));
+        self.driver_tires
+            .iter()
+            .filter_map(|tire| {
+                let wet = is_wet(tire);
+                let name = match (one_of_each, wet) {
+                    (true, true) => Arc::from("WET"),
+                    (true, false) => Arc::from("DRY"),
+                    (false, _) => Arc::from(tire.tire_compound_type.trim().to_uppercase()),
+                };
+                Some(TyreOption { index: i16::try_from(tire.tire_index).ok()?, name, wet })
+            })
+            .collect()
+    }
 }
 
 /// One entry in `DriverInfo.Drivers`, matched by its own `CarIdx` field.
@@ -400,6 +440,53 @@ fn deserialize_color_as_hex<'de, D: Deserializer<'de>>(deserializer: D) -> Resul
     deserializer.deserialize_any(ColorVisitor)
 }
 
+/// Recovers UTF-8 session text that was decoded as Windows-1252.
+///
+/// iRacing writes the session string as UTF-8 by default since 2027 Season 1
+/// (`irsdkUTF8SessionString` in `app.ini`), but `iracing-telem` always decodes
+/// it as Windows-1252, which turns `Müller` into `MÃ¼ller`. Windows-1252 maps
+/// every byte to a character of its own, so the original bytes can be read
+/// back out of the mistake and decoded properly.
+///
+/// Line by line, not all at once: iRacing cuts `Initials` to a byte count, so
+/// a real session can hold half a character. Judged whole, that one stray
+/// byte would condemn every name in the session. A line that is not UTF-8 is
+/// left as it was, which is also what keeps the older encoding working.
+#[must_use]
+pub fn recover_utf8(decoded: String) -> String {
+    if decoded.is_ascii() {
+        return decoded;
+    }
+    let mut text = String::with_capacity(decoded.len());
+    for line in decoded.split_inclusive('\n') {
+        match windows_1252_bytes(line).and_then(|bytes| String::from_utf8(bytes).ok()) {
+            Some(utf8) => text.push_str(&utf8),
+            None => text.push_str(line),
+        }
+    }
+    text
+}
+
+/// The bytes `text` was decoded from, if Windows-1252 could have produced it.
+fn windows_1252_bytes(text: &str) -> Option<Vec<u8>> {
+    /// What 0x80 to 0x9F decode to. The five bytes the encoding leaves
+    /// undefined decode to the control character of the same value, per the
+    /// WHATWG table the `encoding` crate uses; every byte outside this range
+    /// is its own code point.
+    const HIGH_CONTROLS: [char; 32] = [
+        '\u{20AC}', '\u{81}', '\u{201A}', '\u{192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{2C6}',
+        '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8D}', '\u{17D}', '\u{8F}', '\u{90}', '\u{2018}', '\u{2019}',
+        '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}', '\u{2DC}', '\u{2122}', '\u{161}', '\u{203A}',
+        '\u{153}', '\u{9D}', '\u{17E}', '\u{178}',
+    ];
+    text.chars()
+        .map(|c| match HIGH_CONTROLS.iter().position(|high| *high == c) {
+            Some(offset) => u8::try_from(0x80 + offset).ok(),
+            None => u8::try_from(u32::from(c)).ok(),
+        })
+        .collect()
+}
+
 impl SessionInfoYaml {
     /// Parses raw session-info YAML from `Session::session_info()`.
     ///
@@ -413,6 +500,70 @@ impl SessionInfoYaml {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `iracing-telem` hands back for these bytes.
+    fn as_the_crate_decodes(bytes: &[u8]) -> String {
+        bytes
+            .iter()
+            .map(|byte| match byte {
+                // The only bytes above 0x9F's range the fixtures below use.
+                0x9F => '\u{178}',
+                0x81 => '\u{81}',
+                0x85 => '\u{2026}',
+                _ => char::from(*byte),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn utf8_names_survive_the_crates_windows_1252_decode() {
+        let sent = "UserName: \"Jörg Straßer\"\nTeamName: \"Équipe Ångström\"\nUserName: \"Łukasz\"\n";
+        let seen = as_the_crate_decodes(sent.as_bytes());
+        assert_ne!(seen, sent, "the fixture must reproduce the fault");
+        assert_eq!(recover_utf8(seen), sent);
+    }
+
+    #[test]
+    fn the_older_encoding_still_reads_correctly() {
+        // `irsdkUTF8SessionString=0`: one byte per accented letter.
+        let seen = as_the_crate_decodes(b"UserName: J\xF6rg M\xFCller\nCarNumber: \"7\"\n");
+        assert_eq!(recover_utf8(seen), "UserName: Jörg Müller\nCarNumber: \"7\"\n");
+    }
+
+    /// Seen in a real 2026.12.16.02 session: `Initials` cut mid-character.
+    #[test]
+    fn one_truncated_character_does_not_cost_the_other_names() {
+        let seen =
+            as_the_crate_decodes(b"UserName: \"J\xC3\xB6rg\"\nInitials: \"J\xC5\"\nTeamName: \"M\xC3\xBCller\"\n");
+        assert_eq!(recover_utf8(seen), "UserName: \"Jörg\"\nInitials: \"JÅ\"\nTeamName: \"Müller\"\n");
+    }
+
+    /// Each byte the encoding remaps, against the published Windows-1252 table.
+    #[test]
+    fn every_remapped_byte_can_be_read_back() {
+        let table = "\u{20AC}\u{81}\u{201A}\u{192}\u{201E}\u{2026}\u{2020}\u{2021}\u{2C6}\u{2030}\u{160}\u{2039}\u{152}\u{8D}\u{17D}\u{8F}\u{90}\u{2018}\u{2019}\u{201C}\u{201D}\u{2022}\u{2013}\u{2014}\u{2DC}\u{2122}\u{161}\u{203A}\u{153}\u{9D}\u{17E}\u{178}";
+        assert_eq!(table.chars().count(), 32);
+        for (byte, seen) in (0x80_u8..=0x9F).zip(table.chars()) {
+            // All 32 follow 0xC3 in some accented capital, `Ä` to `ß`.
+            let sent = String::from_utf8(vec![0xC3, byte]).expect("a valid two-byte character");
+            assert_eq!(recover_utf8(format!("\u{C3}{seen}")), sent, "byte {byte:#x}");
+        }
+    }
+
+    /// Default rules write the key with nothing after it, which YAML reads as
+    /// null; that must not cost the rest of the session.
+    #[test]
+    fn a_blank_rule_set_parses_as_none() {
+        let yaml =
+            "WeekendInfo:\n Category: SportsCar\n AltAssetTag:\n BuildType: Release\nDriverInfo:\n DriverCarIdx: 3\n";
+        let info = SessionInfoYaml::parse(yaml).expect("a blank tag must parse");
+        assert_eq!(info.weekend_info.car_rules, None);
+        assert_eq!(info.weekend_info.category.as_deref(), Some("SportsCar"));
+
+        let imsa = yaml.replace("AltAssetTag:", "AltAssetTag: IMSA");
+        let info = SessionInfoYaml::parse(&imsa).expect("a named tag must parse");
+        assert_eq!(info.weekend_info.car_rules.as_deref(), Some("IMSA"));
+    }
 
     #[test]
     fn matches_drivers_by_car_idx_field_not_array_position() {
@@ -675,6 +826,31 @@ SessionInfo:
         .expect("a zero count is still valid");
         assert_eq!(without.session_info.sessions[0].results_positions[0].pit_stops, None);
         assert_eq!(with_zero.session_info.sessions[0].results_positions[0].pit_stops, Some(0));
+    }
+
+    #[test]
+    fn a_dry_and_a_wet_are_named_for_what_they_are() {
+        let named = |tires: &str| {
+            let yaml = format!("DriverInfo:\n  DriverCarIdx: 0\n  DriverTires:\n{tires}");
+            let info = SessionInfoYaml::parse(&yaml).expect("must parse");
+            info.driver_info.tyre_options().iter().map(|o| (o.index, o.name.to_string(), o.wet)).collect::<Vec<_>>()
+        };
+        let tire = |index: i32, name: &str| format!("  - TireIndex: {index}\n    TireCompoundType: \"{name}\"\n");
+
+        // Exactly what a GT3 publishes.
+        assert_eq!(
+            named(&(tire(0, "Hard") + &tire(1, "Wet"))),
+            [(0, "DRY".to_owned(), false), (1, "WET".to_owned(), true)]
+        );
+        // More than one slick, or no wet at all, and the sim's names matter.
+        assert_eq!(
+            named(&(tire(0, "Primary") + &tire(1, "Alternate") + &tire(2, "Wet"))),
+            [(0, "PRIMARY".to_owned(), false), (1, "ALTERNATE".to_owned(), false), (2, "WET".to_owned(), true)]
+        );
+        assert_eq!(
+            named(&(tire(0, "Soft") + &tire(1, "Hard"))),
+            [(0, "SOFT".to_owned(), false), (1, "HARD".to_owned(), false)]
+        );
     }
 
     /// The tank is the published litres scaled by the session's fuel limit.

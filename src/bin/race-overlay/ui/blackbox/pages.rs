@@ -13,9 +13,9 @@ use iracing_telem::flags::TrackLocation;
 use super::{Control, FuelGauge, PageLayout, Row, RowKind, Shape, SyncControls, Tile, TyreDirective, TyreReadout};
 use crate::input::Action;
 use crate::telemetry::pit::{
-    Corner, PitRequest, PitService, corner_index, fuel_to_finish_litres, round_kpa, round_litres,
+    Corner, PitRequest, PitService, TyreOption, corner_index, fuel_to_finish_litres, round_kpa, round_litres,
 };
-use crate::telemetry::snapshot::TelemetrySnapshot;
+use crate::telemetry::snapshot::{Seat, TelemetrySnapshot};
 
 /// Litres added or removed per click of the rotary.
 ///
@@ -117,6 +117,12 @@ pub fn request_for(action: Action, control: Control, kind: &RowKind, service: &P
             }
             (action == Action::Toggle).then_some(PitRequest::SetFastRepair(!service.fast_repair_armed))
         }
+        // A press only, like the whole-set control: it calls for four new
+        // tyres, which a brush of the rotary must not.
+        Control::Compound => match kind {
+            RowKind::Compound { next, .. } if action == Action::Toggle => Some(PitRequest::SetCompound(*next)),
+            _ => None,
+        },
     }
 }
 
@@ -295,6 +301,9 @@ pub fn tires(snapshot: &TelemetrySnapshot, bars: crate::config::TyreBars) -> Pag
             control: Control::Tyre(corner),
         },
     }));
+    // Last in the walk, which wraps: one step back from "All Four", and out of
+    // the way of the wheels.
+    controls.extend(compound_row(snapshot));
     // What came off each wheel at the last stop, under the pressure that goes
     // on at the next. The carcass temperatures are latched when the car last
     // came to rest in its box — see `telemetry::session::TyreLatch` — and a
@@ -308,11 +317,47 @@ pub fn tires(snapshot: &TelemetrySnapshot, bars: crate::config::TyreBars) -> Pag
     PageLayout {
         controls,
         shape: Shape::Corners {
-            compound: service.pending_tyre_compound,
+            compound: service.pending_tyre_compound.map(|index| compound_name(index, &snapshot.tyre_options)),
             readouts: Box::new(readouts),
             bars,
             wear_threshold_pct: None,
         },
+    }
+}
+
+/// The compound control, where there is a choice to make.
+///
+/// Absent for a car with one compound, and for a crew member: their sim's
+/// pit box is not the seated driver's, so the control would show the wrong
+/// tyre and then change it from there.
+fn compound_row(snapshot: &TelemetrySnapshot) -> Option<Row> {
+    let options = &snapshot.tyre_options;
+    let service = &snapshot.pit_service;
+    if options.len() < 2 || matches!(snapshot.seat, Seat::Spectating(_) | Seat::TeamMate(_)) {
+        return None;
+    }
+    let pending = service.pending_tyre_compound?;
+    let at = options.iter().position(|option| i32::from(option.index) == pending)?;
+    let next = &options[(at + 1) % options.len()];
+    Some(Row {
+        label: "Compound".to_owned(),
+        kind: RowKind::Compound {
+            name: options[at].name.to_string(),
+            wet: options[at].wet,
+            changing: service.changing_compound(),
+            next: next.index,
+        },
+    })
+}
+
+/// What to call a compound: the session's name for it, or failing that the
+/// sim's usual two, and a number past those.
+fn compound_name(index: i32, options: &[TyreOption]) -> String {
+    match options.iter().find(|option| i32::from(option.index) == index) {
+        Some(option) => option.name.to_string(),
+        None if index == 0 => "DRY".to_owned(),
+        None if index == 1 => "WET".to_owned(),
+        None => format!("C{index}"),
     }
 }
 
@@ -737,12 +782,66 @@ mod tests {
         let mut snapshot = crate::demo::snapshot();
         snapshot.pit_service = in_car_service();
         let layout = tires(&snapshot, crate::config::TyreBars::Temps);
+        // The demo car has a dry and a wet, but its pit box isn't read here.
         assert_eq!(layout.controls.len(), 5, "all four, then one wheel each");
         assert_eq!(layout.controls[0].label, "All Four");
         // `Corner::ALL` order, which is what the grid lays out across the axles.
         let wheels: Vec<&str> = layout.controls[1..].iter().map(|row| row.label.as_str()).collect();
         assert_eq!(wheels, ["LF", "RF", "LR", "RR"]);
         assert!(matches!(layout.shape, Shape::Corners { .. }));
+    }
+
+    /// The Tires page of a car on slicks, with `pending` in the pit box.
+    fn compound_page(pending: i32, change: impl FnOnce(&mut TelemetrySnapshot)) -> PageLayout {
+        let mut snapshot = crate::demo::snapshot();
+        snapshot.pit_service = PitService {
+            fitted_tyre_compound: Some(0),
+            pending_tyre_compound: Some(pending),
+            tyres_armed: [true; 4],
+            ..in_car_service()
+        };
+        change(&mut snapshot);
+        tires(&snapshot, crate::config::TyreBars::Temps)
+    }
+
+    #[test]
+    fn a_press_on_the_compound_goes_to_wets_and_the_next_comes_back() {
+        for (pending, name, wet_now, next) in [(0, "DRY", false, 1), (1, "WET", true, 0)] {
+            let page = compound_page(pending, |_| {});
+            let row = page.controls.last().expect("the page has controls");
+            assert_eq!(page.controls.len(), 6, "after the wheels, whose indices the drawing relies on");
+            let RowKind::Compound { name: shown, wet, changing, .. } = &row.kind else {
+                panic!("the last control is the compound")
+            };
+            assert_eq!((shown.as_str(), *wet, *changing), (name, wet_now, wet_now));
+
+            let press = |action| request_for(action, Control::Compound, &row.kind, &in_car_service());
+            assert_eq!(press(Action::Toggle), Some(PitRequest::SetCompound(next)));
+            // A brush of the rotary must not call for four new tyres.
+            assert_eq!(press(Action::Increment), None);
+            assert_eq!(press(Action::Decrement), None);
+        }
+    }
+
+    #[test]
+    fn the_compound_is_offered_only_where_it_can_be_set() {
+        let offered = |page: &PageLayout| page.controls.iter().any(|row| row.kind.control() == Some(Control::Compound));
+        assert!(offered(&compound_page(0, |_| {})));
+        let crew = std::sync::Arc::<str>::from("Someone");
+        for seat in [Seat::Spectating(std::sync::Arc::clone(&crew)), Seat::TeamMate(crew)] {
+            assert!(!offered(&compound_page(0, |s| s.seat = seat.clone())), "{seat:?} has no pit box of their own");
+        }
+        assert!(!offered(&compound_page(0, |s| s.tyre_options = std::sync::Arc::from([]))), "no list");
+        assert!(!offered(&compound_page(7, |_| {})), "a compound the list doesn't have");
+        assert!(!offered(&compound_page(0, |s| s.pit_service.pending_tyre_compound = None)), "not published");
+        assert!(!offered(&compound_page(0, |s| s.tyre_options = s.tyre_options[..1].into())), "nothing to choose");
+    }
+
+    #[test]
+    fn the_footer_names_the_compound_from_the_session_first() {
+        let soft = TyreOption { index: 1, name: "ALTERNATE".into(), wet: false };
+        assert_eq!(compound_name(1, &[soft]), "ALTERNATE", "index 1 is not always the wet");
+        assert_eq!([0, 1, 2].map(|index| compound_name(index, &[])), ["DRY", "WET", "C2"]);
     }
 
     #[test]

@@ -425,6 +425,7 @@ mod tests {
             PitRequest::SetTyre { corner: Corner::LeftRear, armed: false },
             PitRequest::SetTyrePressure { corner: Corner::RightFront, kpa: 165 },
             PitRequest::SetFastRepair(true),
+            PitRequest::SetCompound(1),
         ] {
             let envelope = Envelope {
                 producer: 7,

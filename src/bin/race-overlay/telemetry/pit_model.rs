@@ -29,8 +29,22 @@ const DEFAULT_OVERHEAD_SECS: f32 = 1.5;
 /// Seconds per litre, roughly 3.3 L/s — typical for iRacing's GT content.
 const DEFAULT_FILL_RATE_SECS_PER_LITRE: f32 = 0.30;
 
-/// Seconds for a full set of four.
+/// Seconds for a full set of four, where the session's rules don't say.
 const DEFAULT_TYRE_CHANGE_SECS: f32 = 12.0;
+
+/// Seconds for a full set of four on a sports car.
+///
+/// iRacing's figure for GT3, GTE, LMP and GT Cup cars since 2026 Season 4.
+/// GT4 (35 s) and touring cars (40 s) are slower, so their first stops are
+/// still priced short.
+const SPORTS_CAR_TYRE_CHANGE_SECS: f32 = 20.0;
+
+/// Seconds for a full set of four under DTM rules, which allow a larger crew.
+const DTM_TYRE_CHANGE_SECS: f32 = 7.5;
+
+/// Seconds to fill an empty tank under NEC rules, whatever the car: the
+/// Nürburgring's own slow pumps.
+const NEC_FULL_TANK_SECS: f32 = 120.0;
 
 /// How many measurements the transit loss is taken as the median of.
 ///
@@ -58,8 +72,9 @@ pub struct PitModel {
     pub fill_rate_secs_per_litre: f32,
     /// A full set of four.
     pub tyre_change_secs: f32,
-    /// Whether fuel and tyres are serviced at the same time — iRacing's crews
-    /// do — so a stop costs the longer of the two rather than their sum.
+    /// Whether fuel and tyres are serviced at the same time, so a stop costs
+    /// the longer of the two rather than their sum. The session's rules decide
+    /// — see [`PitRules`].
     pub concurrent: bool,
     /// Clean measurements the lane transit rests on. Zero means it is a default.
     pub transit_runs: u8,
@@ -102,6 +117,69 @@ impl PitModel {
     #[must_use]
     pub fn is_provisional(self) -> bool {
         self.transit_runs == 0 || self.service_runs == 0
+    }
+}
+
+/// How the session's rules have the crew work, over [`PitModel`]'s defaults.
+///
+/// Since 2026 Season 3 iRacing's default rules fuel a sports car first and
+/// change its tyres after; only the IMSA, NEC and DTM rule sets do both at
+/// once. Every other rule set (`NOABS`, `ROOKIE`, …) stops like the default.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PitRules {
+    concurrent: bool,
+    tyre_change_secs: f32,
+    fill_rate_secs_per_litre: f32,
+}
+
+impl Default for PitRules {
+    fn default() -> Self {
+        Self {
+            concurrent: true,
+            tyre_change_secs: DEFAULT_TYRE_CHANGE_SECS,
+            fill_rate_secs_per_litre: DEFAULT_FILL_RATE_SECS_PER_LITRE,
+        }
+    }
+}
+
+impl PitRules {
+    /// Reads the rules from the session's category and rule-set tag.
+    ///
+    /// `full_tank_litres` is the car's whole tank, before any session fuel
+    /// limit, because that is what iRacing quotes its fill times against.
+    ///
+    /// The rule sets cover sports cars only. An oval or formula car keeps the
+    /// defaults, whatever the tag says.
+    #[must_use]
+    pub fn new(category: Option<&str>, car_rules: Option<&str>, full_tank_litres: Option<f32>) -> Self {
+        let defaults = Self::default();
+        // A test session calls every road car's category plain "Road".
+        if !matches!(category, Some("SportsCar" | "Road")) {
+            return defaults;
+        }
+        let sports_car = Self { tyre_change_secs: SPORTS_CAR_TYRE_CHANGE_SECS, ..defaults };
+        match car_rules {
+            Some("IMSA") => sports_car,
+            Some("DTM") => Self { tyre_change_secs: DTM_TYRE_CHANGE_SECS, ..defaults },
+            Some("NEC") => Self {
+                fill_rate_secs_per_litre: full_tank_litres
+                    .filter(|litres| litres.is_finite() && *litres > 0.0)
+                    .map_or(defaults.fill_rate_secs_per_litre, |litres| NEC_FULL_TANK_SECS / litres),
+                ..sports_car
+            },
+            _ => Self { concurrent: false, ..sports_car },
+        }
+    }
+
+    /// `model` with its service figures replaced by these rules' own.
+    #[must_use]
+    pub fn apply(self, model: PitModel) -> PitModel {
+        PitModel {
+            concurrent: self.concurrent,
+            tyre_change_secs: self.tyre_change_secs,
+            fill_rate_secs_per_litre: self.fill_rate_secs_per_litre,
+            ..model
+        }
     }
 }
 
@@ -270,9 +348,44 @@ mod tests {
         assert!((model.stop_cost_secs(0.0, false) - 30.0).abs() < 0.001, "a drive-through is the lane alone");
     }
 
-    /// iRacing services fuel and tyres together, so a stop costs the longer of
-    /// the two — which is the whole reason a strategy page can offer "tyres are
-    /// free on this stop".
+    /// 40 L and four tyres, priced under each rule set.
+    #[test]
+    fn the_rule_set_decides_whether_tyres_wait_for_the_fuel() {
+        let cost = |category, rules| {
+            PitRules::new(category, rules, Some(104.0)).apply(PitModel::default()).stop_cost_secs(40.0, true)
+        };
+        let sports_car = Some("SportsCar");
+        // 30 s of lane, then 1.5 + 12 s of fuel, then 20 s of tyres.
+        assert!((cost(sports_car, None) - 63.5).abs() < 0.001);
+        // Together: the 20 s of tyres is the longer job.
+        assert!((cost(sports_car, Some("IMSA")) - 50.0).abs() < 0.001);
+        // The quick DTM crew is done before the fuel is.
+        assert!((cost(sports_car, Some("DTM")) - 43.5).abs() < 0.001);
+        // Slow pumps: 40 L of a 104 L tank that takes 120 s to fill.
+        assert!((cost(sports_car, Some("NEC")) - (31.5 + 40.0 * 120.0 / 104.0)).abs() < 0.001);
+        // iRacing: "any unlisted regulations … identical to the default".
+        assert!((cost(sports_car, Some("NOABS")) - cost(sports_car, None)).abs() < 0.001);
+        assert!((cost(Some("Road"), None) - cost(sports_car, None)).abs() < 0.001, "a test session");
+    }
+
+    #[test]
+    fn cars_without_rule_sets_keep_the_defaults() {
+        for category in [Some("Oval"), Some("FormulaCar"), None] {
+            assert_eq!(PitRules::new(category, Some("IMSA"), None), PitRules::default(), "{category:?}");
+        }
+        assert_eq!(PitRules::default().apply(PitModel::default()), PitModel::default());
+    }
+
+    #[test]
+    fn the_rules_leave_the_measured_lane_alone() {
+        let measured = PitModel { transit_loss_secs: 24.0, transit_runs: 3, ..PitModel::default() };
+        let model = PitRules::new(Some("SportsCar"), None, None).apply(measured);
+        assert!((model.transit_loss_secs - 24.0).abs() < f32::EPSILON);
+        assert_eq!(model.transit_runs, 3);
+    }
+
+    /// Serviced together, a stop costs the longer of the two — which is the
+    /// whole reason a strategy page can offer "tyres are free on this stop".
     #[test]
     fn concurrent_service_costs_the_longer_of_the_two() {
         let model = PitModel::default();
