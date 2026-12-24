@@ -1016,8 +1016,12 @@ struct TelemetryVars {
     /// relative to the car instead of an absolute (and less useful) bearing.
     yaw: Option<Var>,
     /// Ground speed in m/s, used to distinguish a stopped pit service from a
-    /// drive-through.
+    /// drive-through, and with the two below to tell a straight.
     speed: Option<Var>,
+    /// The steering wheel's angle, in radians — see `PlayerMotion`.
+    steering_wheel_angle: Option<Var>,
+    /// Lateral acceleration, in m/s² — see `PlayerMotion`.
+    lat_accel: Option<Var>,
     /// The player's direct pit-road state. `CarIdxTrackSurface` is still the
     /// field-wide fallback, but it can briefly be stale around a pit exit.
     on_pit_road: Option<Var>,
@@ -1445,6 +1449,8 @@ impl TelemetryVars {
             track_wetness: find("TrackWetness"),
             yaw: find("Yaw"),
             speed: find("Speed"),
+            steering_wheel_angle: find("SteeringWheelAngle"),
+            lat_accel: find("LatAccel"),
             on_pit_road: find("OnPitRoad"),
             player_car_tow_time: find("PlayerCarTowTime"),
             in_garage: find("IsInGarage"),
@@ -2825,6 +2831,11 @@ unsafe fn build_snapshot(
 
     TelemetrySnapshot {
         in_garage: bool_of(&vars.in_garage),
+        motion: crate::telemetry::snapshot::PlayerMotion {
+            speed_mps: f32_of_opt(&vars.speed),
+            steering_rad: f32_of_opt(&vars.steering_wheel_angle),
+            lat_accel_mps2: f32_of_opt(&vars.lat_accel),
+        },
         seat,
         identity,
         session_time_secs,

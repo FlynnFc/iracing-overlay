@@ -150,6 +150,99 @@ overlay is last so its window comes up on top. Tick **Also start the ticked
 programs when the overlay starts** to get the same from double-clicking
 `race-overlay.exe` alone.
 
+### Head tracking
+
+Turn your head to look into corners, with a webcam and no TrackIR hardware:
+**Settings → Head Tracking**, then **On** on the status card. iRacing reads
+it through the TrackIR client interface, so nothing changes in the sim's own
+settings, but the sim reads that link only when it starts — switch head
+tracking on, then start (or restart) iRacing. The page says when a restart
+is needed.
+
+- The camera sits on top of the screen, roughly centred, 60–90 cm away. The
+  first steady second of looking ahead sets the centre; **Recentre** counts
+  3-2-1 so you can look back at the horizon, then sets it again (so does a
+  wheel button bound to *Recentre head tracking* on the Controls page, or
+  iRacing's own recentre).
+- **Set up** walks through calibration one screen at a time — the camera,
+  the centre, how far you look into corners while racing, what looking away
+  is, a sip — with a picture of where to look on each. Each step is saved as
+  it completes, so it can be left at any point. Enter is the main button,
+  Escape leaves.
+- **Feel** sets how far the view moves (Subtle, Natural, Immersive) and how
+  calm it is (Steady, Balanced, Quick); Natural and Balanced are the
+  defaults, and *Custom* shows when the numbers under Advanced match none.
+- The view **stays still** when you are not looking: a hand or a bottle over
+  your mouth freezes it (the chip says `DRINK`), and looking down at the wheel,
+  turning far away or leaving the frame eases it to centre (`AWAY`). The
+  `HEAD` status chip shows which, or `NO CAMERA`, `NO LINK` or
+  `SIM NOT POLLING` when something is missing.
+- Yaw, pitch and sideways lean are on by default; roll and the vertical and
+  forward axes are off. Under **Advanced**, every axis has a deadzone, gain,
+  input limit and output cap, one expo curve and the smoothing are shared,
+  and the camera, the calibration bars and the link to iRacing are there too.
+- iRacing ignores TrackIR data in VR.
+
+Switching head tracking on points the `NaturalPoint` registry value
+`HKCU\Software\NaturalPoint\NATURALPOINT\NPClient Location` at the overlay's
+folder, where `NPClient64.dll` ships beside `race-overlay.exe`. If a real
+TrackIR or opentrack install was pointed there, the page says so, and
+switching head tracking off puts it back. Two things follow from the DLL
+living in the overlay's folder:
+
+- **Update the overlay with iRacing closed.** The sim keeps `NPClient64.dll`
+  loaded while it runs, so the file cannot be replaced until it exits.
+- **An antivirus may flag `NPClient64.dll`**, as some have flagged other
+  TrackIR-compatible clients: it is a small DLL another program loads, which
+  is what heuristics look for. It is signed with the same certificate as the
+  exe; restore it from quarantine or add an exception.
+
+Camera frames stay in memory for one step and are never written or sent
+anywhere; the settings page's preview exists only while that page shows it.
+The one exception is yours to make: *Save my eye crops for tuning* on the
+setup assistant's Check step (off by default, never saved as on) keeps, while
+you follow the dots, two 64×64 pictures of your eyes per frame and the
+numbers behind them in `%APPDATA%\race\eye-recordings\` — never your face or
+your screen, never anywhere else. Delete the folder whenever you like.
+
+Console diagnostics, from a terminal in the overlay's folder:
+
+```
+race-overlay.exe --head-link-status   # registry, DLL, and whether iRacing is polling
+race-overlay.exe --head-sweep=yaw     # no camera: sweeps one axis for 30 s (yaw, pitch, roll, x, y, z)
+race-overlay.exe --head-dump=60       # the whole pipeline, headless: fps, stage times, state, pose, eyes
+race-overlay.exe --head-dump=60 --head-dump-csv=eyes.csv   # the same, every frame written to a file
+race-overlay.exe --head-cameras       # every camera and every format it offers
+race-overlay.exe --head-bench         # each network 200 times, against the 12 ms budget
+race-overlay.exe --head-eval-eyes=<dir>   # fits both eye models on a recording of Follow the dot
+```
+
+`race-overlay.exe --head-record-eyes=<dir>` starts the overlay itself with
+the eye recording on, into `<dir>` instead of the default folder; each run of
+the dots makes a session folder inside it, which `--head-eval-eyes` reads
+(given the folder, it takes the newest session).
+
+`--head-dump` never writes the link, so it can run beside an overlay that is
+tracking; `--head-sweep` refuses to while one is. The dump always reads the
+eyes and ends with a measurement of them: how often both were seen, their
+noise, and the span they covered.
+
+**Eyes.** *Show where I'm looking* on the Head Tracking page draws a marker
+where the overlay thinks your eyes rest — a ring for the raw estimate, a dot
+for where they settle, a cross for where your head points. It changes nothing
+the sim sees. The eyes are read by Google's MediaPipe Iris on a crop of each
+eye cut from the camera's full-resolution picture, and turned into a point on
+the screen through a model of each eyeball; while they are read, head
+tracking runs the Accurate landmark model whatever Quality says. *Set up*
+ends with *Follow the dot* (ten dots on your screen, about half a minute) and
+*Check*, which says in degrees how close the fit lands on dots it did not
+see. If that is 2.5° or better and inside the lean's dead zone, *Use my eyes*
+switches them on: eyes off the screen then count as looking away, and the
+view leans a little toward where they rest (Subtle ±5°, Natural ±10° at the
+screen's edges, nothing in the middle third). A calibration from before
+2026-10-11 is not carried over: the eyes are read differently now, so follow
+the dots once more.
+
 ## Configuration
 
 - `%APPDATA%\race\launcher.toml` — `race-launcher`'s program list, written
@@ -318,6 +411,12 @@ programs when the overlay starts** to get the same from double-clicking
   24 px sizes in the `.ico` are drawn from).
 - `assets/fonts/` — Inter, IBM Plex Mono and Barlow Condensed, each with its
   OFL licence, embedded into the overlay at build time.
+- `assets/models/` — head tracking's face-detection and landmark networks,
+  from OpenSeeFace (`mnv3_detection_opt.onnx`, `lm_model3_opt.onnx` for
+  Accurate, `lm_model0_opt.onnx` for Fast), with their BSD licence
+  (`LICENSE-OpenSeeFace.txt`). Read at runtime; see `[head]` in
+  `race-overlay.toml` for the settings, all of which the Head Tracking page
+  edits.
 - `assets/logos/` — manufacturer marks for the Standings and Relative, every
   brand in four shapes (icon, badge, horizontal, wordmark) and two inks
   (white, brand colour), one folder per variant, looked up beside the exe
@@ -367,7 +466,10 @@ cargo build --release
 cargo test
 ```
 
-Binaries land in `target\release\`. CI builds and tests every push
+Binaries land in `target\release\`: the two exes and `NPClient64.dll`, the
+TrackIR client head tracking needs beside `race-overlay.exe` (the repository
+is a Cargo workspace; `crates/npclient` builds the DLL and `crates/head-link`
+is the shared-memory layout both sides use). CI builds and tests every push
 (`.github/workflows/ci.yml`), and pushing a version tag (`git tag v0.2.0 &&
 git push origin v0.2.0`) builds and publishes a release zip automatically
 (`.github/workflows/release.yml`).
@@ -395,8 +497,8 @@ From PowerShell at the repository root:
 # Check credentials and tools without signing a file.
 .\scripts\sign-windows.ps1 -CheckOnly
 
-# Sign the binaries after your local build.
-.\scripts\sign-windows.ps1 -Path .\target\release\race-overlay.exe, .\target\release\race-launcher.exe
+# Sign the binaries after your local build, the head-tracking DLL included.
+.\scripts\sign-windows.ps1 -Path .\target\release\race-overlay.exe, .\target\release\race-launcher.exe, .\target\release\NPClient64.dll
 
 # Or use credentials stored outside this checkout.
 .\scripts\sign-windows.ps1 -EnvFile C:\private\signing.env -Path .\target\debug\race-overlay.exe

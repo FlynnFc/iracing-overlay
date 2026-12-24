@@ -964,24 +964,12 @@ fn gap_text(car: &CarSnapshot) -> String {
     if gap < HUNDREDTHS_BELOW_SECS { format!("{gap:.2}") } else { format!("{gap:.1}") }
 }
 
-/// The overlay panel can land on fractional logical coordinates (notably
-/// after a DPI change or a drag). Rasterising the condensed and monospace
-/// numeric runs at those changing fractions makes just the figures appear to
-/// shimmer while the vector icons remain still. Pin numeric ink to a physical
-/// pixel without changing the row geometry or the hit rectangles.
-fn snapped_numeric_pos(pos: Pos2, pixels_per_point: f32) -> Pos2 {
-    if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
-        egui::pos2(
-            (pos.x * pixels_per_point).round() / pixels_per_point,
-            (pos.y * pixels_per_point).round() / pixels_per_point,
-        )
-    } else {
-        pos
-    }
-}
-
+/// Numeric runs used to be pinned to a physical pixel here, on the theory
+/// that a panel at a fractional position made just the figures shimmer. The
+/// real cause was a rounding knife edge that this snap sat on as well — see
+/// `ui::snap_to_pixel`, which every text run now goes through.
 fn paint_numeric_text(ui: &Ui, pos: Pos2, anchor: egui::Align2, text: RichText) {
-    paint_text(ui, snapped_numeric_pos(pos, ui.ctx().pixels_per_point()), anchor, text);
+    paint_text(ui, pos, anchor, text);
 }
 
 /// Grey in the pits — which outranks everything else, since a stopped car's
@@ -1238,13 +1226,15 @@ mod tests {
     }
 
     #[test]
-    fn numeric_ink_stays_on_one_physical_pixel_across_subpixel_panel_jitter() {
-        // 125% Windows scaling is where fractional logical panel positions
-        // are most common. Both positions are within the same device pixel.
-        let before = snapped_numeric_pos(egui::pos2(120.06, 64.11), 1.25);
-        let after = snapped_numeric_pos(egui::pos2(120.31, 64.35), 1.25);
-        assert_eq!(before, after);
-        assert_eq!(before, egui::pos2(120.0, 64.0));
+    fn text_on_a_half_pixel_lands_the_same_way_despite_last_bit_noise() {
+        // The traced failure: a row centre at exactly .5 that egui's layout
+        // reproduced one float ULP lower on alternate frames.
+        let settled = super::super::snap_to_pixel(1141.5, 1.0);
+        let noisy = super::super::snap_to_pixel(1141.4998, 1.0);
+        assert_eq!(settled, noisy);
+        assert_eq!(settled, 1142.0);
+        // And at 125% scaling, two positions inside one device pixel agree.
+        assert_eq!(super::super::snap_to_pixel(64.11, 1.25), super::super::snap_to_pixel(64.35, 1.25));
     }
 
     #[test]

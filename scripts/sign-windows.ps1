@@ -5,7 +5,7 @@ Signs existing Windows binaries using DigiCert credentials without a desktop log
 .EXAMPLE
 .\scripts\sign-windows.ps1 -CheckOnly
 .EXAMPLE
-.\scripts\sign-windows.ps1 -Path .\target\release\race-overlay.exe, .\target\release\race-launcher.exe
+.\scripts\sign-windows.ps1 -Path .\target\release\race-overlay.exe, .\target\release\race-launcher.exe, .\target\release\NPClient64.dll
 .EXAMPLE
 .\scripts\sign-windows.ps1 -EnvFile C:\private\signing.env -Path .\target\debug\race-overlay.exe
 #>

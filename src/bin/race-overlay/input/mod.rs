@@ -40,12 +40,23 @@ pub enum Action {
     /// Tick or untick the selected option. On the Relative page, recenter on
     /// the player.
     Toggle,
+    /// Take the current head pose as straight ahead — head tracking's
+    /// recentre, for a wheel button. See `crate::head`.
+    RecentreHead,
 }
 
 impl Action {
     /// Every action, in the order `--bind` walks through them.
-    pub const ALL: [Self; 7] =
-        [Self::NextPage, Self::PrevPage, Self::Next, Self::Prev, Self::Increment, Self::Decrement, Self::Toggle];
+    pub const ALL: [Self; 8] = [
+        Self::NextPage,
+        Self::PrevPage,
+        Self::Next,
+        Self::Prev,
+        Self::Increment,
+        Self::Decrement,
+        Self::Toggle,
+        Self::RecentreHead,
+    ];
 
     /// The name used on the command line and as the config key.
     #[must_use]
@@ -58,6 +69,7 @@ impl Action {
             Self::Increment => "increment",
             Self::Decrement => "decrement",
             Self::Toggle => "toggle",
+            Self::RecentreHead => "recentre_head",
         }
     }
 
@@ -72,6 +84,7 @@ impl Action {
             Self::Increment => "Increase value",
             Self::Decrement => "Decrease value",
             Self::Toggle => "Toggle / recentre",
+            Self::RecentreHead => "Recentre head tracking",
         }
     }
 
@@ -352,6 +365,12 @@ mod tests {
         for action in Action::ALL {
             assert_eq!(Action::from_slug(action.slug()), Some(action));
         }
+    }
+
+    #[test]
+    fn the_head_tracking_recentre_is_bindable_from_the_command_line() {
+        assert_eq!(Action::from_slug("recentre-head"), Some(Action::RecentreHead));
+        assert!(Action::ALL.contains(&Action::RecentreHead));
     }
 
     #[test]

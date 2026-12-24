@@ -166,6 +166,7 @@ pub fn snapshot() -> TelemetrySnapshot {
         // The mockups are of a car on track, and demo mode has no garage to
         // be hidden by in any case.
         in_garage: false,
+        motion: crate::telemetry::snapshot::PlayerMotion::default(),
         seat: Seat::Driving,
         identity: crate::telemetry::snapshot::SessionIdentity::default(),
         session_time_secs: 0.0,
@@ -1117,4 +1118,144 @@ pub fn sync_events() -> Vec<(f64, crate::sync::protocol::Event)> {
         },
     ));
     events
+}
+
+/// The Head Tracking settings page as a working tracker would fill it, for
+/// `--demo-settings=head-tracking/...` screenshots.
+///
+/// Demo runs never start the tracker — no camera, no registry — so without
+/// this the page could only ever say "Off" or "Starting". The face is a
+/// drawn one, 66 points in the tracker's landmark order at about the size a
+/// driver 70 cm from the camera makes; no camera frame is involved.
+pub fn head_page() -> crate::ui::settings::HeadPage {
+    use crate::head::calibrate::{Extent, View};
+    use crate::head::capture::CameraState;
+    use crate::head::link::LinkReport;
+    use crate::head::state::Attention;
+    use crate::head::{HeadStatus, LinkHealth, ModelState, Preview};
+
+    let status = HeadStatus {
+        attention: Attention::Tracking,
+        camera: CameraState::Open {
+            name: "UGREEN Camera".to_owned(),
+            format: "640\u{d7}480 @ 30 fps (YUY2)".to_owned(),
+            note: None,
+        },
+        models: ModelState::Ready(crate::config::HeadQuality::Accurate),
+        link: LinkHealth::Writing,
+        fps: 30.4,
+        face_conf: 0.9,
+        upper_conf: 0.91,
+        lower_conf: 0.86,
+        tracked: true,
+        centred: [4.0, -2.0, 0.0, 6.0, 0.0, 0.0],
+        centre_set: true,
+        polls_per_second: Some(282.0),
+        sim_running: Some(true),
+        ..HeadStatus::default()
+    };
+    crate::ui::settings::HeadPage {
+        status: Some(status),
+        link: LinkReport {
+            registry: Some(r"C:\Race Overlay".to_owned()),
+            ours: true,
+            dll_present: true,
+            ..LinkReport::default()
+        },
+        sim_running: true,
+        restart_sim: false,
+        preview: Some(Arc::new(Preview {
+            width: 320,
+            height: 240,
+            points: demo_face(),
+            face: Some([98.0, 88.0, 124.0, 98.0]),
+        })),
+        calibration: View {
+            racing: Some(Extent { turn: 24.0, down: 12.0, lean: 10.0 }),
+            away: Some(Extent { turn: 52.0, down: 40.0, lean: 30.0 }),
+            ..View::default()
+        },
+        // Every dot followed, and a fit that lands within about 2° — 4 % of
+        // the screen: the Check step as a good calibration leaves it.
+        dots: crate::head::gaze_fit::DotsView { taken: [true; 10], ..Default::default() },
+        eyes_check: Some(crate::head::gaze_fit::Check {
+            misses_deg: vec![1.3, 2.0, 1.8, 2.6, 2.2, 3.1, 2.4, 1.6, 2.0, 1.3],
+            misses: vec![0.06, 0.09, 0.08, 0.12, 0.10, 0.14, 0.11, 0.07, 0.09, 0.06],
+            typical_deg: 2.1,
+            typical: 0.095,
+            misses_across: vec![0.04, 0.06, 0.05, 0.08, 0.07, 0.10, 0.08, 0.05, 0.06, 0.04],
+            typical_across: 0.066,
+            worst: (5, 3.1),
+            screen_deg: [48.0, 28.0],
+        }),
+        recording: None,
+    }
+}
+
+/// The eyes as a demo run's gaze marker shows them: tracking, the head a
+/// few degrees left, the eyes resting on a left-hander's apex with the raw
+/// estimate a little off the fixation — the shape a driver sees in use.
+pub fn gaze_summary() -> crate::head::Summary {
+    use crate::head::gaze::{EyeReading, GazeFrame};
+    use crate::head::state::Attention;
+
+    let eye = |across: f32| {
+        Some(EyeReading {
+            across,
+            down: 0.01,
+            open: 0.32,
+            upper: 0.16,
+            iris: 0.41,
+            iris_px: 15.2,
+            ellipse: [0.12, 0.02],
+            score: 0.96,
+            openness: 0.98,
+            conf: 0.93,
+            width_px: 74.0,
+        })
+    };
+    crate::head::Summary {
+        attention: Attention::Tracking,
+        tracked: true,
+        centred: [4.0, -2.0, 0.0, 6.0, 0.0, 0.0],
+        gaze: Some(GazeFrame {
+            eyes: [eye(0.06), eye(0.08)],
+            point: Some([-0.62, 0.12]),
+            fixation: Some([-0.55, 0.08]),
+            on_screen: Some(true),
+            blink: false,
+            moving: false,
+            traces: [None, None],
+        }),
+        ..crate::head::Summary::default()
+    }
+}
+
+/// A face's 66 landmarks in the tracker's order — jaw, brows, nose bridge,
+/// nostrils, eyes, outer and inner mouth — centred in a 320×240 preview.
+fn demo_face() -> Vec<[f32; 3]> {
+    let mut points = Vec::with_capacity(66);
+    arc(&mut points, 17, [160.0, 108.0], [60.0, 74.0], [180.0, 0.0]);
+    arc(&mut points, 5, [136.0, 98.0], [18.0, 6.0], [200.0, 340.0]);
+    arc(&mut points, 5, [184.0, 98.0], [18.0, 6.0], [200.0, 340.0]);
+    for y in [104.0, 112.0, 120.0, 128.0] {
+        points.push([160.0, y, 0.9]);
+    }
+    arc(&mut points, 5, [160.0, 128.0], [13.0, 5.0], [160.0, 20.0]);
+    arc(&mut points, 6, [138.0, 108.0], [10.0, 4.5], [180.0, 480.0]);
+    arc(&mut points, 6, [182.0, 108.0], [10.0, 4.5], [180.0, 480.0]);
+    arc(&mut points, 12, [160.0, 156.0], [22.0, 9.0], [180.0, 510.0]);
+    arc(&mut points, 6, [160.0, 156.0], [14.0, 3.0], [180.0, 480.0]);
+    points
+}
+
+/// `count` points along an ellipse around `centre` from one angle to
+/// another, in degrees; y grows downward, as in an image.
+fn arc(points: &mut Vec<[f32; 3]>, count: u16, centre: [f32; 2], radius: [f32; 2], degrees: [f32; 2]) {
+    let [from, to] = degrees;
+    let step = if count > 1 { (to - from) / f32::from(count - 1) } else { 0.0 };
+    for index in 0..count {
+        let angle = (from + step * f32::from(index)).to_radians();
+        points.push([centre[0] + radius[0] * angle.cos(), centre[1] + radius[1] * angle.sin(), 0.9]);
+    }
 }

@@ -66,6 +66,9 @@ pub struct OverlayConfig {
     /// Settings for the Faster Class widget.
     #[serde(default)]
     pub faster_class: FasterClassConfig,
+    /// Webcam head tracking and its status chip — see [`HeadConfig`].
+    #[serde(default)]
+    pub head: HeadConfig,
     /// Only draw the panels while iRacing's own window has focus, so they
     /// don't visually clutter other apps (browser, Discord, etc.) while
     /// you're alt-tabbed away. The overlay stays click-through either way.
@@ -241,6 +244,8 @@ impl OverlayConfig {
             Panel::Standings => self.standings.visible,
             Panel::RadarBars => self.radar.visible,
             Panel::FasterClass => self.faster_class.visible,
+            // The chip only means something while head tracking is on.
+            Panel::HeadTracking => self.head.enabled && self.head.show_status,
         }
     }
 
@@ -256,11 +261,13 @@ impl OverlayConfig {
         self.standings.pos = default_standings_pos();
         self.radar.pos = default_radar_pos();
         self.faster_class.pos = default_faster_class_pos();
+        self.head.position = default_head_pos();
         for watch_pos in [
             &mut self.relative.watch_pos,
             &mut self.standings.watch_pos,
             &mut self.radar.watch_pos,
             &mut self.faster_class.watch_pos,
+            &mut self.head.watch_position,
         ] {
             *watch_pos = None;
         }
@@ -273,9 +280,15 @@ impl OverlayConfig {
     /// there is only one layout and nothing to explain.
     #[must_use]
     pub fn has_watch_layout(&self) -> bool {
-        [self.relative.watch_pos, self.standings.watch_pos, self.radar.watch_pos, self.faster_class.watch_pos]
-            .iter()
-            .any(Option::is_some)
+        [
+            self.relative.watch_pos,
+            self.standings.watch_pos,
+            self.radar.watch_pos,
+            self.faster_class.watch_pos,
+            self.head.watch_position,
+        ]
+        .iter()
+        .any(Option::is_some)
     }
 
     /// The `visible` flag of one panel, for the tray menu to flip.
@@ -285,6 +298,7 @@ impl OverlayConfig {
             Panel::Standings => &mut self.standings.visible,
             Panel::RadarBars => &mut self.radar.visible,
             Panel::FasterClass => &mut self.faster_class.visible,
+            Panel::HeadTracking => &mut self.head.show_status,
         }
     }
 }
@@ -388,6 +402,9 @@ pub struct BindsConfig {
     pub decrement: Option<Bind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toggle: Option<Bind>,
+    /// Recentres head tracking — see [`HeadConfig`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recentre_head: Option<Bind>,
 }
 
 impl BindsConfig {
@@ -408,6 +425,7 @@ impl BindsConfig {
             Action::Increment => self.increment.as_ref(),
             Action::Decrement => self.decrement.as_ref(),
             Action::Toggle => self.toggle.as_ref(),
+            Action::RecentreHead => self.recentre_head.as_ref(),
         }
     }
 
@@ -421,6 +439,7 @@ impl BindsConfig {
             Action::Increment => &mut self.increment,
             Action::Decrement => &mut self.decrement,
             Action::Toggle => &mut self.toggle,
+            Action::RecentreHead => &mut self.recentre_head,
         };
         *slot = None;
     }
@@ -435,6 +454,7 @@ impl BindsConfig {
             Action::Increment => &mut self.increment,
             Action::Decrement => &mut self.decrement,
             Action::Toggle => &mut self.toggle,
+            Action::RecentreHead => &mut self.recentre_head,
         };
         *slot = Some(bind);
     }
@@ -448,6 +468,7 @@ impl Default for OverlayConfig {
             standings: StandingsConfig::default(),
             radar: RadarConfig::default(),
             faster_class: FasterClassConfig::default(),
+            head: HeadConfig::default(),
             only_show_when_iracing_focused: default_true(),
             iracing_process_name: default_iracing_process_name(),
             hide_in_garage: default_true(),
@@ -1247,6 +1268,597 @@ impl Default for FasterClassConfig {
     }
 }
 
+/// Webcam head tracking — see `plans/head-tracking.md`.
+///
+/// Off by default, and inert until switched on: an old settings file loads
+/// with every field at its default. The tuning defaults are chosen for one
+/// screen with the camera on top of it, 60–90 cm away, and need no changes
+/// there. `previous_npclient_path` is the overlay's own bookkeeping — the
+/// `TrackIR` link it displaced, put back when tracking is switched off.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent user-facing switch in the file; a state machine would misdescribe them"
+)]
+pub struct HeadConfig {
+    /// Whether head tracking runs at all.
+    #[serde(default)]
+    pub enabled: bool,
+    /// The camera's source-group id; empty means the first camera found.
+    #[serde(default)]
+    pub camera_id: String,
+    /// Which landmark model runs — see [`HeadQuality`].
+    #[serde(default)]
+    pub quality: HeadQuality,
+    /// The Smoothing slider, 0–100: the One Euro filter's rest cutoff on a
+    /// log scale from 4 Hz down to 0.4 Hz (see `head::filter`).
+    #[serde(default = "default_head_smoothing")]
+    pub smoothing: f32,
+    /// The six axes' curves.
+    #[serde(default)]
+    pub axes: HeadAxes,
+    /// How far the curve bends from linear toward quadratic, 0–1, shared by
+    /// every axis: more expo, a calmer view near centre.
+    #[serde(default = "default_head_expo")]
+    pub expo: f32,
+    /// Yaw past this, in degrees, is looking away rather than into a corner.
+    #[serde(default = "default_look_away_yaw")]
+    pub look_away_yaw: f32,
+    /// The rest of what counts as looking away, and what counts as a drink —
+    /// see [`AttentionConfig`].
+    #[serde(default)]
+    pub attention: AttentionConfig,
+    /// Whether a covered mouth freezes the view (a drink) rather than
+    /// counting as a lost face.
+    #[serde(default = "default_true")]
+    pub drink_detection: bool,
+    /// Whether the centre drifts, very slowly, to a new resting pose held
+    /// for thirty seconds.
+    #[serde(default = "default_true")]
+    pub auto_centre_drift: bool,
+    /// The eyes as well as the head — see [`GazeConfig`].
+    #[serde(default)]
+    pub gaze: GazeConfig,
+    /// Whether the status chip is on screen while head tracking is on.
+    #[serde(default = "default_true")]
+    pub show_status: bool,
+    /// The chip's top-left position, in screen pixels.
+    #[serde(default = "default_head_pos")]
+    pub position: [f32; 2],
+    /// The chip's position while watching — see [`RelativeConfig::watch_pos`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_position: Option<[f32; 2]>,
+    /// Size multiplier for the chip — see [`default_scale`].
+    #[serde(default = "default_scale")]
+    pub scale: f32,
+    /// The `TrackIR` client folder the overlay replaced when it installed its
+    /// link, put back when head tracking is switched off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_npclient_path: Option<String>,
+}
+
+impl Default for HeadConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            camera_id: String::new(),
+            quality: HeadQuality::default(),
+            smoothing: default_head_smoothing(),
+            axes: HeadAxes::default(),
+            expo: default_head_expo(),
+            look_away_yaw: default_look_away_yaw(),
+            attention: AttentionConfig::default(),
+            drink_detection: true,
+            auto_centre_drift: true,
+            gaze: GazeConfig::default(),
+            show_status: true,
+            position: default_head_pos(),
+            watch_position: None,
+            scale: default_scale(),
+            previous_npclient_path: None,
+        }
+    }
+}
+
+/// What else counts as looking away, beyond the turn, and what is a drink.
+///
+/// Every value defaults to the plan's — `head::state`'s constants — so a
+/// file from before calibration existed behaves exactly as it did. The
+/// settings page's Calibrate section writes these from what the driver
+/// does; a hand edit is taken as given, then held to a safe range by
+/// `head::state::Rules::thresholds`. Rotations are degrees and translations
+/// millimetres, all magnitudes. The look-away yaw itself stays
+/// [`HeadConfig::look_away_yaw`], where existing files already have it.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct AttentionConfig {
+    /// Turning back inside this ends an Away. Absent, it is derived from
+    /// `look_away_yaw`: two thirds of it, and at most 30°.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub return_yaw: Option<f32>,
+    /// Looking further down than this, in degrees below straight ahead, is
+    /// looking away: at the wheel, a button box, a lap.
+    pub look_down: f32,
+    /// Looking down less than this ends an Away. Absent: two thirds of
+    /// `look_down`, and at most 15°.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub return_down: Option<f32>,
+    /// Leaning sideways further than this is leaving the cockpit view, not
+    /// looking past the A-pillar.
+    pub lean_out_mm: f32,
+    /// Leaning back inside this ends an Away. Absent: two thirds of
+    /// `lean_out_mm`, and at most 70 % of the lean axis's limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub return_lean_mm: Option<f32>,
+    /// Sitting further back than this is not driving.
+    pub lean_back_mm: f32,
+    /// The lower face's landmark confidence (mouth and chin) below this,
+    /// with the eyes still seen, is a covered mouth: a drink.
+    pub lower_covered_below: f32,
+}
+
+impl Default for AttentionConfig {
+    fn default() -> Self {
+        use crate::head::state;
+        Self {
+            return_yaw: None,
+            look_down: state::LOOK_DOWN_DEG,
+            return_down: None,
+            lean_out_mm: state::LEAN_OUT_MM,
+            return_lean_mm: None,
+            lean_back_mm: state::LEAN_BACK_MM,
+            lower_covered_below: state::LOWER_COVERED_BELOW,
+        }
+    }
+}
+
+/// The eyes as well as the head — see `head::gaze` and the plan's "Eyes".
+///
+/// Off by default, and a file from before the eyes loads with all of it
+/// off: nothing runs that did not run before. **Show where I'm looking**
+/// (`marker`) only draws — it reads the eyes but changes nothing the sim
+/// sees. `enabled` is what lets the eyes act: eyes off the screen are
+/// looking away, and once calibrated the view leans toward where they rest.
+/// The fit and the samples it came from are the setup assistant's.
+///
+/// The fit and the samples carry a version ([`GAZE_FIT_VERSION`]). The
+/// first pass's (2026-10-10) read the iris with another network in another
+/// frame, and the second pass's against the eye network's own corners, so a
+/// file holding either loads without them — dropped, never misread — and
+/// the next save leaves them out.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct GazeConfig {
+    /// Whether the eyes count: off the screen is looking away, and — once
+    /// calibrated — the view leans toward where they rest.
+    pub enabled: bool,
+    /// Show where I'm looking: a marker on the overlay where the eyes are
+    /// estimated to rest. Changes nothing the sim sees.
+    pub marker: bool,
+    /// How far the view leans toward where the eyes rest, once calibrated.
+    pub lean: GazeLean,
+    /// The rough lean: the view leans to [`Self::lean`]'s full amount left
+    /// or right, or not at all, by which third of the screen the eyes rest
+    /// in — for a camera that cannot place the eyes within the precise
+    /// lean's 2.5° (`head::mapping::Zones`). Off by default; the setup
+    /// assistant's Check step offers it when the fit allows it and not the
+    /// precise lean.
+    pub rough: bool,
+    /// The middle of the screen that leans nothing, as a share of its
+    /// half-width either side of centre: a third, the middle third. The
+    /// rough lean's zones are thirds whatever this says.
+    pub dead_zone: f32,
+    /// Which network finds the irises — see [`IrisSource`]. A file setting
+    /// only: the choice is the eye evaluator's (`--head-eval-eyes`), made on
+    /// a recording of the driver's own eyes, not a taste.
+    pub iris_source: IrisSource,
+    /// The driver's fitted eyeball model, once the setup assistant's dots
+    /// have been followed.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "current_fit")]
+    pub fit: Option<GazeFitConfig>,
+    /// What the camera saw at each dot, so the fit can be redone without
+    /// redoing the looking.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "current_samples")]
+    pub samples: Vec<GazeTarget>,
+}
+
+impl Default for GazeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            marker: false,
+            lean: GazeLean::default(),
+            rough: false,
+            dead_zone: default_gaze_dead_zone(),
+            iris_source: IrisSource::default(),
+            fit: None,
+            samples: Vec::new(),
+        }
+    }
+}
+
+impl GazeConfig {
+    /// Whether the tracker should read the eyes at all.
+    #[must_use]
+    pub fn wants_eyes(&self) -> bool {
+        self.enabled || self.marker
+    }
+
+    /// Whether the view leans toward the eyes: the eyes on, a lean chosen,
+    /// and a fit whose check passed the gate of the lean in force — the
+    /// precise one's, or with [`Self::rough`] the rough one's.
+    #[must_use]
+    pub fn leans(&self) -> bool {
+        self.enabled
+            && self.lean != GazeLean::Off
+            && self
+                .fit
+                .as_ref()
+                .is_some_and(|fit| if self.rough { fit.passes_rough() } else { fit.passes(self.dead_zone) })
+    }
+}
+
+/// Which network reads the irises.
+///
+/// Both are Google's `MediaPipe` models (Apache 2.0, licences beside them in
+/// `assets/models`); see `head::iris` and `head::mesh`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IrisSource {
+    /// `MediaPipe` Iris on a 64×64 crop of each eye cut from the camera's
+    /// full-resolution frame: a network built for nothing but the eye, which
+    /// sees it at close to the camera's own resolution and finds its lids as
+    /// well as its iris. The default until a recording of the driver's own
+    /// eyes says otherwise.
+    #[default]
+    Iris,
+    /// `MediaPipe` Face Landmarker's iris points: the whole face in one
+    /// 256×256 crop, so each eye gets about a fifth of the pixels.
+    Mesh,
+}
+
+impl IrisSource {
+    /// What the console diagnostics call it.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Iris => "MediaPipe Iris",
+            Self::Mesh => "face mesh",
+        }
+    }
+}
+
+/// How far the view leans toward where the eyes rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GazeLean {
+    /// No lean: the eyes only decide looking away.
+    Off,
+    /// Half the lean: ±5° of view at the screen's edges.
+    Subtle,
+    /// ±10° of view at the edges — an apex or a brake board drifts toward
+    /// the middle as the eyes settle on it.
+    #[default]
+    Natural,
+}
+
+impl GazeLean {
+    /// All three, in the order the settings page lists them.
+    pub const ALL: [Self; 3] = [Self::Off, Self::Subtle, Self::Natural];
+
+    /// What the settings page calls it.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Subtle => "Subtle",
+            Self::Natural => "Natural",
+        }
+    }
+
+    /// The view's lean at the screen's edge, in degrees of yaw.
+    #[must_use]
+    pub fn edge_degrees(self) -> f32 {
+        match self {
+            Self::Off => 0.0,
+            Self::Subtle => 5.0,
+            Self::Natural => 10.0,
+        }
+    }
+}
+
+/// The version of the eyes' fit and samples this build reads and writes.
+///
+/// Version 3 (2026-10-11, the third pass) reads the iris against the
+/// canthi held still in the head's frame and adds the lids and the iris's
+/// ellipse to each row; version 2 read it against `MediaPipe` Iris's own
+/// contour corners; the first pass wrote no version, which reads as 0.
+pub const GAZE_FIT_VERSION: u32 = 3;
+
+/// A fitted eyeball model — see `head::gaze_fit` for what each value does.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct GazeFitConfig {
+    /// [`GAZE_FIT_VERSION`] when written; anything else is not loaded.
+    pub version: u32,
+    /// Each eye's reading when it looks straight down the camera's axis, in
+    /// eye widths across and down: the driver's right eye, then left.
+    pub bias: [[f32; 2]; 2],
+    /// From the eyeball's centre of rotation to the iris centre, in eye
+    /// widths.
+    pub radius: f32,
+    /// How far behind the eye's corners its centre of rotation sits, in eye
+    /// widths.
+    pub depth: f32,
+    /// The screen's half-width and half-height, each as a tangent seen from
+    /// the eyes.
+    pub screen: [f32; 2],
+    /// Where a look straight down the camera's axis lands, in half-screens.
+    pub centre: [f32; 2],
+    /// One over the eyes' distance from the screen, per millimetre: how far
+    /// the gaze point moves when the head does.
+    pub inverse_distance: f32,
+    /// The second-order correction on the screen, x then y: four
+    /// coefficients each (the other axis, then x², x·y, y²).
+    pub residual: [[f32; 4]; 2],
+    /// How much the upper lid's height and the lids' gap add to each eye's
+    /// reading down, against their values at the centre dot.
+    pub lids: [f32; 2],
+    /// Each eye's upper lid and lids' gap at the centre dot, in eye widths.
+    pub lid_ref: [[f32; 2]; 2],
+    /// How far each eye's gaze moves toward what its iris's ellipse says,
+    /// 0–1.
+    pub ellipse: f32,
+    /// The leave-one-dot-out check's typical miss, in degrees.
+    pub miss_deg: f32,
+    /// The same miss in half-screens, which the dead zone is measured in.
+    pub miss: f32,
+    /// The miss across alone, in half-screens: the rough lean's gate. A
+    /// fit written before the rough lean has none (NaN) until it is fitted
+    /// again.
+    pub miss_across: f32,
+}
+
+impl Default for GazeFitConfig {
+    /// Version 0, which is never loaded: what a table from before versions
+    /// reads as.
+    fn default() -> Self {
+        Self {
+            version: 0,
+            bias: [[0.0; 2]; 2],
+            radius: 0.0,
+            depth: 0.0,
+            screen: [0.0; 2],
+            centre: [0.0; 2],
+            inverse_distance: 0.0,
+            residual: [[0.0; 4]; 2],
+            lids: [0.0; 2],
+            lid_ref: [[0.0; 2]; 2],
+            ellipse: 0.0,
+            miss_deg: f32::NAN,
+            miss: f32::NAN,
+            miss_across: f32::NAN,
+        }
+    }
+}
+
+impl GazeFitConfig {
+    /// Whether its check passed: a typical miss within the plan's target in
+    /// degrees, and inside the lean's dead zone.
+    #[must_use]
+    pub fn passes(&self, dead_zone: f32) -> bool {
+        self.miss_deg.is_finite() && self.miss_deg <= crate::head::gaze_fit::LEAN_MISS_DEG && self.miss < dead_zone
+    }
+
+    /// Whether its check passed the rough lean's gate: a typical miss
+    /// across within a third of the half-screen.
+    #[must_use]
+    pub fn passes_rough(&self) -> bool {
+        self.miss_across.is_finite() && self.miss_across <= crate::head::gaze_fit::ROUGH_MISS
+    }
+}
+
+/// One calibration dot and what the camera saw while the driver looked at
+/// it — see `head::gaze_fit::Row` for a row's layout.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct GazeTarget {
+    /// [`GAZE_FIT_VERSION`] when written; a first-pass target has none.
+    #[serde(default)]
+    pub version: u32,
+    /// Where the dot was, −1 to 1 each way: x right, y up.
+    pub at: [f32; 2],
+    /// One row per kept frame. Variable length in the file, so a row of
+    /// another version still parses — and is then dropped by its version.
+    pub rows: Vec<Vec<f32>>,
+}
+
+/// A fit from the file, kept only if it is this build's version.
+fn current_fit<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<GazeFitConfig>, D::Error> {
+    let fit = Option::<GazeFitConfig>::deserialize(deserializer)?;
+    Ok(fit.filter(|fit| fit.version == GAZE_FIT_VERSION))
+}
+
+/// The samples from the file, keeping only this build's version.
+fn current_samples<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<GazeTarget>, D::Error> {
+    let mut samples = Vec::<GazeTarget>::deserialize(deserializer)?;
+    samples.retain(|target| target.version == GAZE_FIT_VERSION);
+    Ok(samples)
+}
+
+/// The middle third of the screen leans nothing.
+fn default_gaze_dead_zone() -> f32 {
+    1.0 / 3.0
+}
+
+/// Which landmark model head tracking runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HeadQuality {
+    /// `OpenSeeFace`'s model 3: the most accurate, and the default. A median
+    /// of 9.8 ms a frame under ONNX Runtime on one core (2026-10-10, see the
+    /// plan's Results), inside the plan's 12 ms budget and well inside a
+    /// 30 fps camera's 33 ms, so it costs no frames and no latency.
+    #[default]
+    Accurate,
+    /// Model 0: the fastest, a median of 3.9 ms a frame on one core — for a
+    /// machine too slow to run Accurate at the camera's rate, or to leave more
+    /// of the CPU to the sim.
+    Fast,
+}
+
+impl HeadQuality {
+    /// Both presets, in the order the settings page lists them.
+    pub const ALL: [Self; 2] = [Self::Accurate, Self::Fast];
+
+    /// What the settings page calls it.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Accurate => "Accurate",
+            Self::Fast => "Fast",
+        }
+    }
+}
+
+/// The six axes' curves, each table defaulting to its own row of the plan.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct HeadAxes {
+    #[serde(default = "AxisConfig::yaw")]
+    pub yaw: AxisConfig,
+    #[serde(default = "AxisConfig::pitch")]
+    pub pitch: AxisConfig,
+    #[serde(default = "AxisConfig::roll")]
+    pub roll: AxisConfig,
+    #[serde(default = "AxisConfig::x")]
+    pub x: AxisConfig,
+    #[serde(default = "AxisConfig::y")]
+    pub y: AxisConfig,
+    #[serde(default = "AxisConfig::z")]
+    pub z: AxisConfig,
+}
+
+impl Default for HeadAxes {
+    fn default() -> Self {
+        Self {
+            yaw: AxisConfig::yaw(),
+            pitch: AxisConfig::pitch(),
+            roll: AxisConfig::roll(),
+            x: AxisConfig::x(),
+            y: AxisConfig::y(),
+            z: AxisConfig::z(),
+        }
+    }
+}
+
+impl HeadAxes {
+    /// The axes as `[yaw, pitch, roll, x, y, z]`, the pose's order.
+    #[must_use]
+    pub fn as_array(&self) -> [&AxisConfig; 6] {
+        [&self.yaw, &self.pitch, &self.roll, &self.x, &self.y, &self.z]
+    }
+
+    /// The axes, mutably, in the same order.
+    pub fn as_array_mut(&mut self) -> [&mut AxisConfig; 6] {
+        [&mut self.yaw, &mut self.pitch, &mut self.roll, &mut self.x, &mut self.y, &mut self.z]
+    }
+}
+
+/// One axis's curve: rotations in degrees, translations in millimetres.
+///
+/// See `head::mapping::map_axis` for the shape. A field missing from a
+/// hand-edited table falls back to a neutral value rather than failing the
+/// whole file.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct AxisConfig {
+    /// Whether the axis reaches the sim at all.
+    pub enabled: bool,
+    /// Movement inside this is ignored: breathing, a heartbeat, jitter.
+    pub deadzone: f32,
+    /// Output per unit of input beyond the deadzone, before expo.
+    pub gain: f32,
+    /// Input beyond this is treated as this.
+    pub limit: f32,
+    /// The output never exceeds this.
+    pub cap: f32,
+}
+
+impl Default for AxisConfig {
+    fn default() -> Self {
+        Self { enabled: false, deadzone: 1.0, gain: 1.0, limit: 30.0, cap: 30.0 }
+    }
+}
+
+impl AxisConfig {
+    /// Yaw: a 25° head turn shows about 51° — the apex and the mirror.
+    ///
+    /// The gain is the settings page's Natural movement preset (with the
+    /// pitch gain and [`HeadConfig::expo`]), the plan's default Feel. It was
+    /// 3.0 before Feel existed; a saved file keeps whatever it saved.
+    #[must_use]
+    pub fn yaw() -> Self {
+        Self { enabled: true, deadzone: 0.8, gain: 2.5, limit: 40.0, cap: 120.0 }
+    }
+
+    /// Pitch: the dash and the far horizon without craning. The gain is
+    /// Natural's, as for [`Self::yaw`]; it was 2.0.
+    #[must_use]
+    pub fn pitch() -> Self {
+        Self { enabled: true, deadzone: 1.0, gain: 1.8, limit: 30.0, cap: 60.0 }
+    }
+
+    /// Roll: off — roll in a cockpit disorients; opt in.
+    #[must_use]
+    pub fn roll() -> Self {
+        Self { enabled: false, deadzone: 1.0, gain: 1.0, limit: 20.0, cap: 30.0 }
+    }
+
+    /// Lateral lean: past the A-pillar.
+    #[must_use]
+    pub fn x() -> Self {
+        Self { enabled: true, deadzone: 10.0, gain: 1.0, limit: 250.0, cap: 250.0 }
+    }
+
+    /// Vertical: off — rarely wanted.
+    #[must_use]
+    pub fn y() -> Self {
+        Self { enabled: false, deadzone: 10.0, gain: 1.0, limit: 150.0, cap: 150.0 }
+    }
+
+    /// Forward and back: off — it fights the field of view; opt in.
+    #[must_use]
+    pub fn z() -> Self {
+        Self { enabled: false, deadzone: 10.0, gain: 1.0, limit: 250.0, cap: 250.0 }
+    }
+}
+
+/// The Smoothing slider's default: about 1.4 Hz at rest.
+fn default_head_smoothing() -> f32 {
+    // 45 let the camera's frame-to-frame landmark noise through as a visible
+    // shake at the default yaw gain (Flynn, 2026-10-10: "very shakey"); 60 is
+    // about 1 Hz at rest, calm without feeling late.
+    60.0
+}
+
+/// Two fifths of the way to quadratic: small movements calm, the edges
+/// still reachable. Natural movement's expo — see [`AxisConfig::yaw`]; it
+/// was 0.35.
+fn default_head_expo() -> f32 {
+    0.4
+}
+
+/// A head turned further than this is not looking into a corner — the
+/// plan's 45°, owned by `head::state` so the two cannot drift.
+fn default_look_away_yaw() -> f32 {
+    crate::head::state::LOOK_AWAY_YAW_DEG
+}
+
+/// Top right of a 1920×1080 screen, clear of every other panel's seed. A
+/// one-time seed, like every panel position.
+fn default_head_pos() -> [f32; 2] {
+    [1600.0, 60.0]
+}
+
 /// See `telemetry::faster_class::DEFAULT_WARN_SECS`.
 fn default_warn_secs() -> f32 {
     crate::telemetry::faster_class::DEFAULT_WARN_SECS
@@ -1635,9 +2247,92 @@ mod tests {
     #[test]
     fn every_panel_defaults_to_unscaled() {
         let cfg: OverlayConfig = toml::from_str("").expect("empty config must parse");
-        for scale in [cfg.relative.scale, cfg.standings.scale, cfg.radar.scale, cfg.faster_class.scale] {
+        for scale in [cfg.relative.scale, cfg.standings.scale, cfg.radar.scale, cfg.faster_class.scale, cfg.head.scale]
+        {
             assert!((scale - 1.0).abs() < f32::EPSILON);
         }
+    }
+
+    #[test]
+    fn a_settings_file_from_before_head_tracking_loads_with_it_off() {
+        let cfg = OverlayConfig::parse("[relative]\npos = [73.0, 211.0]\n[binds.next_page]\nkind = 'key'\nvk = 114\n")
+            .expect("a pre-feature file still loads");
+        assert_eq!(cfg.head, HeadConfig::default());
+        assert!(!cfg.head.enabled);
+        assert!(!cfg.panel_visible(Panel::HeadTracking), "no chip while the feature is off");
+        assert!(cfg.binds.get(Action::RecentreHead).is_none());
+        assert!(cfg.head.axes.yaw.enabled && !cfg.head.axes.roll.enabled && !cfg.head.axes.z.enabled);
+        assert!((cfg.head.axes.yaw.gain - 2.5).abs() < f32::EPSILON);
+        assert!((cfg.head.axes.x.limit - 250.0).abs() < f32::EPSILON);
+        assert!((cfg.head.expo - 0.4).abs() < f32::EPSILON);
+        assert!((cfg.head.smoothing - 60.0).abs() < f32::EPSILON);
+        assert_eq!(
+            cfg.head.quality,
+            HeadQuality::Accurate,
+            "Accurate is the default: it fits the 12 ms budget under ONNX Runtime; see the plan's Results"
+        );
+    }
+
+    #[test]
+    fn head_settings_round_trip_through_toml() {
+        let mut cfg = OverlayConfig::default();
+        cfg.head.enabled = true;
+        cfg.head.camera_id = String::from(r"\\?\USB#VID_0C45");
+        cfg.head.quality = HeadQuality::Fast;
+        cfg.head.axes.roll.enabled = true;
+        cfg.head.axes.z.gain = 1.5;
+        cfg.head.previous_npclient_path = Some(r"C:\TrackIR\".to_owned());
+        cfg.head.look_away_yaw = 38.0;
+        cfg.head.attention.return_yaw = Some(31.0);
+        cfg.head.attention.look_down = 30.0;
+        cfg.head.attention.lower_covered_below = 0.48;
+        cfg.binds.set(Action::RecentreHead, Bind::Key { vk: 0x7B });
+        let text = toml::to_string(&cfg).expect("serializes");
+        let parsed = OverlayConfig::parse(&text).expect("loads");
+        assert_eq!(parsed.head, cfg.head);
+        assert_eq!(parsed.binds.get(Action::RecentreHead), Some(&Bind::Key { vk: 0x7B }));
+        assert!(parsed.panel_visible(Panel::HeadTracking));
+    }
+
+    #[test]
+    fn a_file_from_before_calibration_keeps_the_plans_attention() {
+        // Head tracking set up and the look-away angle moved, but no
+        // attention table: everything else is the plan's, as it was.
+        let cfg = OverlayConfig::parse("[head]\nenabled = true\nlook_away_yaw = 40.0\n").expect("loads");
+        let attention = cfg.head.attention;
+        assert_eq!(attention, AttentionConfig::default());
+        assert!((cfg.head.look_away_yaw - 40.0).abs() < f32::EPSILON, "the existing field is read where it was");
+        assert!((HeadConfig::default().look_away_yaw - 45.0).abs() < f32::EPSILON);
+        assert_eq!(
+            (attention.return_yaw, attention.return_down, attention.return_lean_mm),
+            (None, None, None),
+            "every way back is derived, as before"
+        );
+        assert!((attention.look_down - 25.0).abs() < f32::EPSILON);
+        assert!((attention.lean_out_mm - 300.0).abs() < f32::EPSILON);
+        assert!((attention.lean_back_mm - 350.0).abs() < f32::EPSILON);
+        assert!((attention.lower_covered_below - 0.35).abs() < f32::EPSILON);
+        let text = toml::to_string(&cfg).expect("serializes");
+        assert!(!text.contains("return_"), "an absent way back is not written out:\n{text}");
+    }
+
+    #[test]
+    fn a_partial_axis_table_keeps_the_other_axes_defaults() {
+        let cfg = OverlayConfig::parse("[head.axes.pitch]\nenabled = false\n").expect("loads");
+        assert!(!cfg.head.axes.pitch.enabled);
+        assert_eq!(cfg.head.axes.yaw, AxisConfig::yaw(), "an absent axis is its own default");
+        assert!((cfg.head.axes.pitch.gain - AxisConfig::default().gain).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn resetting_positions_moves_the_head_chip_too() {
+        let mut cfg = OverlayConfig::default();
+        cfg.head.position = [5.0, 5.0];
+        cfg.head.watch_position = Some([7.0, 7.0]);
+        assert!(cfg.has_watch_layout());
+        cfg.reset_positions();
+        assert!((cfg.head.position[0] - default_head_pos()[0]).abs() < f32::EPSILON);
+        assert_eq!(cfg.head.watch_position, None);
     }
 
     #[test]
@@ -2052,5 +2747,43 @@ vk = 114
         let parsed: OverlayConfig = toml::from_str(&text).expect("round-trip");
         assert!(parsed.standings.spectator_full);
         assert_eq!(parsed.standings.full_rows, 22);
+    }
+
+    #[test]
+    fn a_first_pass_eye_fit_and_its_dots_are_dropped_not_misread() {
+        // The first pass's shape: five coefficients a side, seven-value rows,
+        // no version.
+        let old = "[head.gaze]\nenabled = true\n\n[head.gaze.fit]\nacross = [0.1, 0.2, 0.3, 0.4, 0.5]\n\
+                   down = [0.1, 0.2, 0.3, 0.4, 0.5]\nerror = 0.68\n\n[[head.gaze.samples]]\nat = [0.0, 0.0]\n\
+                   rows = [[0.1, 0.2, 0.3, 0.4, 0.2, 1.0, -1.0]]\n";
+        let loaded: OverlayConfig = toml::from_str(old).expect("a first-pass file still loads");
+        assert!(loaded.head.gaze.enabled, "the rest of the eyes' settings survive");
+        assert!(loaded.head.gaze.fit.is_none() && loaded.head.gaze.samples.is_empty());
+        assert_eq!(loaded.head.gaze.iris_source, IrisSource::Iris);
+        let text = toml::to_string(&loaded).expect("serialize");
+        assert!(!text.contains("[head.gaze.fit]") && !text.contains("head.gaze.samples"), "{text}");
+
+        let mut current = OverlayConfig::default();
+        current.head.gaze.fit = Some(GazeFitConfig {
+            version: GAZE_FIT_VERSION,
+            miss_deg: 1.8,
+            miss: 0.08,
+            miss_across: 0.05,
+            ..GazeFitConfig::default()
+        });
+        current.head.gaze.rough = true;
+        current.head.gaze.samples =
+            vec![GazeTarget { version: GAZE_FIT_VERSION, at: [0.5, -0.5], rows: vec![vec![0.25; 19]] }];
+        current.head.gaze.iris_source = IrisSource::Mesh;
+        let text = toml::to_string(&current).expect("serialize");
+        let parsed: OverlayConfig = toml::from_str(&text).expect("round-trip");
+        assert_eq!(parsed.head.gaze, current.head.gaze, "{text}");
+
+        // The second pass's dots read the iris in another frame: dropped.
+        let second = "[head.gaze]\nenabled = true\n\n[head.gaze.fit]\nversion = 2\nradius = 0.7\nmiss_deg = 5.7\n\n\
+                      [[head.gaze.samples]]\nversion = 2\nat = [0.0, 0.0]\nrows = [[0.1, 0.2, 0.9, 0.0, 0.0, 0.0, 1.0, \
+                      -1.0, 0.0, 0.0, 0.0]]\n";
+        let loaded: OverlayConfig = toml::from_str(second).expect("a second-pass file still loads");
+        assert!(loaded.head.gaze.enabled && loaded.head.gaze.fit.is_none() && loaded.head.gaze.samples.is_empty());
     }
 }

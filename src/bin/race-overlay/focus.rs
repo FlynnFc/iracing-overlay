@@ -130,14 +130,7 @@ fn foreground_process_pid() -> Option<u32> {
 /// iRacing closes that window instead of leaving it until the user clicks
 /// away themselves.
 pub fn focus_iracing_window(process_name: &str) {
-    let mut system = System::new();
-    system.refresh_processes(ProcessesToUpdate::All, false);
-    let Some(target_pid) = system
-        .processes()
-        .values()
-        .find(|p| p.name().to_string_lossy().eq_ignore_ascii_case(process_name))
-        .map(|p| p.pid().as_u32())
-    else {
+    let Some(target_pid) = find_process(process_name) else {
         return;
     };
 
@@ -154,6 +147,32 @@ pub fn focus_iracing_window(process_name: &str) {
             let _ = SetForegroundWindow(hwnd);
         }
     }
+}
+
+/// The process id of the first running process named `process_name`
+/// (case-insensitive), or `None` if there is none.
+///
+/// A fresh `System` per call and dropped straight after, so none of the
+/// handle build-up described on [`FocusTracker::is_focused`] can happen. It
+/// enumerates every process, so callers throttle it.
+fn find_process(process_name: &str) -> Option<u32> {
+    let mut system = System::new();
+    system.refresh_processes(ProcessesToUpdate::All, false);
+    system
+        .processes()
+        .values()
+        .find(|p| p.name().to_string_lossy().eq_ignore_ascii_case(process_name))
+        .map(|p| p.pid().as_u32())
+}
+
+/// Whether a process named `process_name` (case-insensitive) is running.
+///
+/// The same lookup [`focus_iracing_window`] uses, for head tracking's "is the
+/// sim running" — the sim reads the `TrackIR` registry value only at start, so
+/// a link installed while it runs needs a restart. Not cheap: callers check
+/// every few seconds at most.
+pub fn is_process_running(process_name: &str) -> bool {
+    find_process(process_name).is_some()
 }
 
 struct EnumState {

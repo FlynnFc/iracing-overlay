@@ -29,6 +29,8 @@ pub mod blackbox;
 mod broadcast;
 pub mod faster_class;
 pub mod flags;
+pub mod gaze_marker;
+pub mod head_status;
 pub mod icons;
 pub mod launcher_page;
 #[cfg(feature = "licence")]
@@ -121,13 +123,13 @@ pub fn find_asset_dir(name: &str) -> Option<std::path::PathBuf> {
         .map(|base| base.join("assets").join(name))
         .find(|dir| dir.is_dir())
 }
-mod visual_theme;
 pub mod logos;
 pub mod radar_bars;
 pub mod relative;
 pub mod settings;
 pub mod standings;
 pub mod theme;
+mod visual_theme;
 pub mod weather;
 
 /// The switches a driver row reads, shared by the Standings and the Relative.
@@ -742,10 +744,36 @@ pub fn format_irating(irating: i32) -> String {
 pub fn paint_text(ui: &Ui, pos: Pos2, anchor: egui::Align2, text: egui::RichText) {
     let galley = layout(ui, text);
     let rect = anchor.anchor_size(pos, galley.size());
+    let pixels_per_point = ui.ctx().pixels_per_point();
+    // Only the row axis: a run's width changes with its digits, and its
+    // horizontal rounding is epaint's business as before.
+    let min = egui::pos2(rect.min.x, snap_to_pixel(rect.min.y, pixels_per_point));
     // The galley already carries each run's color, so the fallback passed
     // here is never used; `Color32::WHITE` is simply the neutral choice.
-    ui.painter().galley(rect.min, galley, Color32::WHITE);
+    ui.painter().galley(min, galley, Color32::WHITE);
 }
+
+/// Pins a point to the physical pixel grid, so that text — which epaint
+/// snaps to whole pixels while every rectangle and image beside it is not —
+/// cannot land on a rounding knife edge.
+///
+/// A scaled row (say 44 × 0.9) can put a row's centre exactly on a half
+/// pixel, and egui's layout arithmetic is only stable to the last bit: a
+/// panel's positions were traced alternating by one float ULP from frame to
+/// frame. Plain rounding then flips that one row's text a whole pixel up and
+/// down every frame while the row's own fill, pill and logo sit still. The
+/// small bias here is far larger than that noise and far smaller than a
+/// pixel, so a value at exactly `.5` always lands the same way.
+#[must_use]
+pub fn snap_to_pixel(value: f32, pixels_per_point: f32) -> f32 {
+    if !(pixels_per_point.is_finite() && pixels_per_point > 0.0) {
+        return value;
+    }
+    (value * pixels_per_point + 0.5 + SNAP_BIAS).floor() / pixels_per_point
+}
+
+/// How far past a half pixel [`snap_to_pixel`] rounds up — see there.
+const SNAP_BIAS: f32 = 1e-3;
 
 /// Measures the width `text` will occupy, for right-aligning a run of chips.
 #[must_use]

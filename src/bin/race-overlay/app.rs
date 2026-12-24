@@ -121,6 +121,53 @@ pub struct DemoOptions {
     /// snapshot by `demo::apply_state`; `sync` is handled here instead,
     /// because a synced team car lives in the store rather than the snapshot.
     pub states: Vec<String>,
+    /// `--trace-text`: log every text run whose pixel row moves between two
+    /// frames while its text and column stay put — see [`TextTrace`].
+    pub trace_text: bool,
+}
+
+/// Diagnostic for text that shimmers: the last frame's text shapes by
+/// (text, x), so a vertical move of the same run can be written out with
+/// its before and after positions.
+struct TextTrace {
+    previous: std::collections::HashMap<(String, i64), f32>,
+    log: std::fs::File,
+}
+
+impl TextTrace {
+    fn open() -> Option<Self> {
+        let path = crate::config::config_path().with_file_name("text-trace.log");
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()?;
+        println!("note: tracing text positions to {}", path.display());
+        Some(Self { previous: std::collections::HashMap::new(), log })
+    }
+
+    fn record(&mut self, frame: u32, shapes: &[egui::epaint::ClippedShape], pixels_per_point: f32) {
+        use std::io::Write as _;
+        let mut current = std::collections::HashMap::new();
+        for clipped in shapes {
+            let egui::Shape::Text(text) = &clipped.shape else { continue };
+            #[expect(clippy::cast_possible_truncation, reason = "a column key, not a measurement")]
+            let key = (text.galley.text().to_owned(), (text.pos.x * 100.0).round() as i64);
+            current.insert(key, text.pos.y);
+        }
+        for (key, y) in &current {
+            if let Some(prev) = self.previous.get(key)
+                && (prev - y).abs() > 1e-6
+            {
+                #[expect(clippy::cast_precision_loss, reason = "a column key, printed")]
+                let x = key.1 as f64 / 100.0;
+                let _ = writeln!(
+                    self.log,
+                    "frame {frame} ppp {pixels_per_point} text {:?} x {x:.2} y {prev:.4} -> {y:.4} (px {} -> {})",
+                    key.0,
+                    (prev * pixels_per_point).round(),
+                    (y * pixels_per_point).round()
+                );
+            }
+        }
+        self.previous = current;
+    }
 }
 
 /// Holds the panels on screen for [`GARAGE_HIDE_DELAY`] after the car enters
@@ -310,12 +357,17 @@ pub struct OverlayApp {
     /// Frames drawn so far, so the screenshot waits for the ones that are
     /// still loading their assets.
     frames_drawn: u32,
+    /// The `--trace-text` diagnostic, when asked for.
+    text_trace: Option<TextTrace>,
     /// The Faster Class widget's level, held across frames so its thresholds
     /// can have hysteresis — see `telemetry::faster_class::Alarm`.
     faster_class_alarm: crate::telemetry::faster_class::Alarm,
     /// Keys typed into the settings window's number fields, polled because
     /// the window can never hold keyboard focus — see `input::typed`.
     typed: input::typed::TypedKeys,
+    /// Enter and Escape for the settings window's setup assistant, polled
+    /// for the same reason — see `input::typed::StepKeys`.
+    step_keys: input::typed::StepKeys,
     /// The stream-mode value the window styles were last applied with, so
     /// ticking it in the settings takes effect without a restart — `None`
     /// until the window exists. See [`apply_window_styles`].
@@ -336,6 +388,12 @@ pub struct OverlayApp {
     /// mangled invite isn't retried sixty times a second — only when the
     /// inputs change.
     host_failed_with: Option<(u16, String)>,
+    /// Webcam head tracking: the threads once switched on, the `TrackIR` link,
+    /// and the settings page's view of both — see `crate::head`.
+    head: crate::head::HeadControl,
+    /// Show where I'm looking: the eyes' marker and its trail — see
+    /// `crate::ui::gaze_marker`.
+    gaze_marker: crate::ui::gaze_marker::Marker,
 }
 
 impl OverlayApp {
@@ -362,7 +420,7 @@ impl OverlayApp {
         tray: Option<Tray>,
         launched_from: Option<HWND>,
     ) -> Self {
-        let DemoOptions { enabled: demo, page: demo_page, settings_page, screenshot, states } = demo;
+        let DemoOptions { enabled: demo, page: demo_page, settings_page, screenshot, states, trace_text } = demo;
         let mut settings = settings::SettingsWindow::default();
         if demo
             && let Some(page) = settings_page
@@ -379,7 +437,9 @@ impl OverlayApp {
         let settling_blackbox = config.blackbox.clone();
         if !demo {
             crate::iraceplan::start();
-        } else if demo_page == Some(blackbox::Page::Stints) || states.iter().any(|state| state == "stints" || state.starts_with("handover")) {
+        } else if demo_page == Some(blackbox::Page::Stints)
+            || states.iter().any(|state| state == "stints" || state.starts_with("handover"))
+        {
             crate::iraceplan::show_demo(&states);
             team_sync.demo_seed(&crate::iraceplan::handover::demo_events(&states));
         }
@@ -417,14 +477,18 @@ impl OverlayApp {
             launched_from,
             screenshot,
             frames_drawn: 0,
+            text_trace: trace_text.then(TextTrace::open).flatten(),
             faster_class_alarm: crate::telemetry::faster_class::Alarm::default(),
             typed: input::typed::TypedKeys::default(),
+            step_keys: input::typed::StepKeys::default(),
             stream_mode_applied: None,
             active_layout: Layout::default(),
             team_sync,
             hosted_relay: None,
             host_error: None,
             host_failed_with: None,
+            head: head_control(),
+            gaze_marker: crate::ui::gaze_marker::Marker::default(),
         }
     }
 
@@ -600,8 +664,39 @@ impl OverlayApp {
         });
         let watching = self.active_layout == Layout::Watching;
         let host = self.host_status();
+        // Built only while the window is up: it copies the tracker's status.
+        // A demo run never starts the tracker, so its page is a drawn one.
+        let head = match (self.settings.open, self.demo) {
+            (false, _) => settings::HeadPage::default(),
+            (true, true) => crate::demo::head_page(),
+            (true, false) => self.head.page(),
+        };
+        let readouts = settings::Readouts { host: &host, head: &head };
         let outcome =
-            settings::draw(egui_context, &mut self.config, &mut self.settings, &self.actions, now, watching, &host);
+            settings::draw(egui_context, &mut self.config, &mut self.settings, &self.actions, now, watching, &readouts);
+        // A demo or screenshot run looks at the page but never acts on head
+        // tracking: no registry write, no settings window side effects.
+        let live = !self.demo && self.screenshot.is_none();
+        if live && outcome.recentre_head {
+            self.head.recentre();
+        }
+        // A calibration reset writes the plan's thresholds at once; a
+        // capture's result lands through `head.update` when it ends.
+        if live
+            && let Some(request) = outcome.calibrate
+            && self.head.calibrate(request, &mut self.config.head, now)
+        {
+            self.persist();
+        }
+        if live
+            && outcome.repair_head_link
+            && self.head.repair(&mut self.config.head, &self.config.iracing_process_name)
+        {
+            self.persist();
+        }
+        if live && outcome.camera_privacy {
+            crate::head::open_camera_privacy();
+        }
         let mut pasted = false;
         if let Some(target) = outcome.paste {
             if let Some(text) = glfw_backend.window.get_clipboard_string().filter(|text| !text.trim().is_empty()) {
@@ -967,19 +1062,22 @@ impl OverlayApp {
         let fuel_target_readout = self.fuel_target_readout(latest);
         let telemetry_fresh = self.fresh_snapshot(Instant::now()).is_some();
         let handover = crate::iraceplan::handover::current(
-            self.fresh_snapshot(Instant::now()), self.team_sync.synced_car().as_ref(), self.config.blackbox.fuel_margin_laps,
-        ).map(|handover| {
+            self.fresh_snapshot(Instant::now()),
+            self.team_sync.synced_car().as_ref(),
+            self.config.blackbox.fuel_margin_laps,
+        )
+        .map(|handover| {
             let ready = self.team_sync.handover_ready(handover.key);
-            let can_mark = handover.incoming && (!handover.stale || ready) && self.team_sync.can_mark_ready(handover.key);
+            let can_mark =
+                handover.incoming && (!handover.stale || ready) && self.team_sync.can_mark_ready(handover.key);
             crate::iraceplan::handover::Panel { handover, ready, can_mark }
         });
         let mut preview_config = self.config.blackbox.clone();
         if let Some(page) = preview_page {
             preview_config.hidden_pages.retain(|hidden| *hidden != page);
         }
-        let pages = blackbox::configured_pages(
-            latest, synced.as_ref(), &preview_config, self.fresh_snapshot(Instant::now()),
-        );
+        let pages =
+            blackbox::configured_pages(latest, synced.as_ref(), &preview_config, self.fresh_snapshot(Instant::now()));
         let black_box = if preview_page.is_some() { &mut self.preview_black_box } else { &mut self.black_box };
         black_box.settle_page(pages);
         let handover_synced = self.team_sync.synced_car();
@@ -1017,8 +1115,17 @@ impl OverlayApp {
             let pos = active_pos(seat_layout, &mut self.config.relative.pos, &mut self.config.relative.watch_pos);
             let synced_ref = synced.as_ref();
             let drag = draggable_panel(egui_context, "relative", pos, |ui| {
-                let drawn_clicks =
-                    blackbox::draw(ui, black_box, latest, &relative_config, &layout, row_options, synced_ref, pages, handover.as_ref());
+                let drawn_clicks = blackbox::draw(
+                    ui,
+                    black_box,
+                    latest,
+                    &relative_config,
+                    &layout,
+                    row_options,
+                    synced_ref,
+                    pages,
+                    handover.as_ref(),
+                );
                 if preview_page.is_some() {
                     for click in drawn_clicks {
                         let _ = black_box.click(
@@ -1102,8 +1209,74 @@ impl OverlayApp {
             }
         }
 
+        // Head tracking's status chip. Layout mode, a demo and the chip's own
+        // settings page show it before head tracking has started, so it can
+        // be placed; in a live run it says what the view is doing.
+        if panel_visible(
+            selected_preview,
+            crate::tray::Panel::HeadTracking,
+            layout_mode,
+            self.config.panel_visible(crate::tray::Panel::HeadTracking),
+        ) {
+            let summary = self.head.summary();
+            let chip = if summary.is_none() && (layout_mode || self.demo || selected_preview.is_some()) {
+                crate::ui::head_status::Chip::State(crate::head::state::Attention::Tracking)
+            } else {
+                crate::ui::head_status::chip_for(summary.as_ref(), self.head.link_ready())
+            };
+            let scale = self.config.head.scale;
+            let pos = active_pos(seat_layout, &mut self.config.head.position, &mut self.config.head.watch_position);
+            let drag =
+                draggable_panel(egui_context, "head_tracking", pos, |ui| crate::ui::head_status::draw(ui, chip, scale));
+            held |= drag.held;
+            if drag.stopped {
+                self.persist();
+            }
+        }
+
+        self.draw_gaze_marker(egui_context);
         held
     }
+
+    /// Show where I'm looking: the eyes' marker over everything, on a
+    /// foreground layer that takes no input — and the setup assistant's
+    /// calibration dot, which is on the real screen, not in its window. The
+    /// assistant's eyes steps show the marker whatever the setting. A demo
+    /// run draws a fixed marker, for its screenshot.
+    fn draw_gaze_marker(&mut self, egui_context: &egui::Context) {
+        let head = &self.config.head;
+        if !head.enabled {
+            return;
+        }
+        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("gaze_marker"));
+        let painter = egui_context.layer_painter(layer);
+        let screen = egui_context.screen_rect();
+        if let Some((at, stage)) = self.head.running_dot() {
+            let phase = egui_context.input(|input| input.time);
+            let holding = stage == crate::head::gaze_fit::DotStage::Holding;
+            crate::ui::gaze_marker::draw_dot(&painter, screen, at, holding, phase);
+        }
+        if !(head.gaze.marker || self.settings.wants_head_eyes()) {
+            return;
+        }
+        let summary = if self.demo { Some(crate::demo::gaze_summary()) } else { self.head.summary() };
+        if let Some(marks) = self.gaze_marker.marks(summary.as_ref(), Instant::now()) {
+            crate::ui::gaze_marker::draw(&painter, screen, &marks);
+        }
+    }
+}
+
+/// Head tracking's control, with the eye recording on from the start when
+/// the overlay was launched with `--head-record-eyes=<dir>` — see
+/// `head::eye_record`.
+fn head_control() -> crate::head::HeadControl {
+    let mut head = crate::head::HeadControl::default();
+    if let Some(dir) =
+        std::env::args().find_map(|arg| arg.strip_prefix("--head-record-eyes=").map(std::path::PathBuf::from))
+    {
+        head.record_eyes_into(dir);
+    }
+    head
 }
 
 impl Drop for OverlayApp {
@@ -1162,6 +1335,10 @@ impl EguiOverlay for OverlayApp {
         if paste && let Some(text) = glfw_backend.window.get_clipboard_string() {
             input.events.push(egui::Event::Paste(text.trim().to_owned()));
         }
+        // The setup assistant's Enter and Escape, only while it is up and the
+        // pointer is over the overlay: otherwise the keys stay the sim's.
+        let assistant_keys = self.settings.wants_step_keys() && egui_context.is_pointer_over_area();
+        self.step_keys.poll(assistant_keys, &mut input.events);
         if self.screenshot.is_some() {
             // Hidden previews must not inherit the desktop pointer or a held
             // key: hover tooltips would obscure settings and make captures vary.
@@ -1186,6 +1363,9 @@ impl EguiOverlay for OverlayApp {
         self.gui_run(egui_context, default_gfx_backend, glfw_backend);
         let egui::FullOutput { platform_output, textures_delta, shapes, pixels_per_point, viewport_output } =
             egui_context.end_pass();
+        if let Some(trace) = &mut self.text_trace {
+            trace.record(self.frames_drawn, &shapes, pixels_per_point);
+        }
         let meshes = egui_context.tessellate(shapes, pixels_per_point);
         drop(viewport_output);
         default_gfx_backend.render_egui(meshes, textures_delta, glfw_backend.window_size_logical);
@@ -1230,6 +1410,20 @@ impl EguiOverlay for OverlayApp {
             self.latest_at = Some(now);
         }
         self.reload_binds_if_changed(now);
+        // Head tracking follows the settings. Demo, screenshot and licence
+        // preview runs look at widgets: they never open a camera or touch the
+        // TrackIR registry value.
+        if !self.demo && self.screenshot.is_none() {
+            if self.head.update(&mut self.config.head, &self.config.iracing_process_name) {
+                self.persist();
+            }
+            self.head.set_preview_wanted(self.settings.wants_head_preview());
+            self.head.set_eyes_wanted(self.settings.wants_head_eyes());
+            // The eyes re-zero their fitted centre on straights, where a
+            // driver looks at the road ahead — see `head::gaze_fit::Rezero`.
+            let straight = self.fresh_snapshot(now).is_some_and(|snapshot| snapshot.motion.on_a_straight());
+            self.head.set_straight(straight);
+        }
         self.settle_layout(egui_context);
         // A hand-called BOX BOX clears itself once the car is on pit road: the
         // stop it reminded of is being made. `false` (no snapshot) is a no-op.
@@ -1341,9 +1535,8 @@ impl EguiOverlay for OverlayApp {
         // so its controls build correct requests from the driver's real fuel.
         let bb_snapshot = self.synced_blackbox_snapshot();
         let bb = bb_snapshot.as_ref().or(self.latest.as_ref());
-        let pages = blackbox::configured_pages(
-            bb, synced.as_ref(), &self.config.blackbox, self.fresh_snapshot(Instant::now()),
-        );
+        let pages =
+            blackbox::configured_pages(bb, synced.as_ref(), &self.config.blackbox, self.fresh_snapshot(Instant::now()));
         self.black_box.settle_page(pages);
 
         let binds = self.config.binds.pairs();
@@ -1375,6 +1568,11 @@ impl EguiOverlay for OverlayApp {
             let mut tyre_policy_actions: Vec<input::Action> = Vec::new();
             let control_at = |index: usize| rows.get(index).and_then(|row| row.kind.control());
             for action in self.actions.poll(&binds) {
+                // Head tracking's recentre is the app's, not the black box's.
+                if action == input::Action::RecentreHead {
+                    self.head.recentre();
+                    continue;
+                }
                 if let Some(request) =
                     self.black_box.apply(action, &rows, bb, &mut self.config.blackbox, &relative, pages)
                 {
@@ -1386,9 +1584,14 @@ impl EguiOverlay for OverlayApp {
             for click in clicks {
                 if let blackbox::Click::HandoverReady { key, ready } = click {
                     if let Some(handover) = crate::iraceplan::handover::current(
-                        self.fresh_snapshot(Instant::now()), self.team_sync.synced_car().as_ref(), self.config.blackbox.fuel_margin_laps,
-                    ) && handover.key == key && handover.incoming
-                        && (handover.due || self.team_sync.handover_ready(key)) && (!handover.stale || !ready) {
+                        self.fresh_snapshot(Instant::now()),
+                        self.team_sync.synced_car().as_ref(),
+                        self.config.blackbox.fuel_margin_laps,
+                    ) && handover.key == key
+                        && handover.incoming
+                        && (handover.due || self.team_sync.handover_ready(key))
+                        && (!handover.stale || !ready)
+                    {
                         self.team_sync.set_handover_ready(key, ready);
                     }
                     continue;

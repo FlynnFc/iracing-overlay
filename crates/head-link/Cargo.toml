@@ -1,0 +1,14 @@
+[package]
+name = "head-link"
+version = "0.1.0"
+edition = "2024"
+description = "The shared-memory contract between Race Overlay's head tracker and its TrackIR client DLL"
+license = "MIT"
+publish = false
+
+# No dependencies, by design: both the overlay and `NPClient64.dll` compile
+# this one definition of the layout, and nothing in it may allocate, lock or
+# call the OS — it only describes memory and reads/writes it with atomics.
+
+[lints]
+workspace = true

@@ -148,9 +148,83 @@ impl TypedKeys {
     }
 }
 
+/// Enter and Escape for the settings window's setup assistant, polled the
+/// same way.
+///
+/// The assistant's primary button is Enter and its Cancel is Escape, but
+/// the overlay never holds keyboard focus, so neither key would ever arrive.
+/// They are replayed only while the assistant is on screen and the pointer
+/// is over the overlay — the driver is working through it — so Enter in the
+/// sim's chat and Escape for the sim's menu keep meaning what they mean
+/// there. Replaying Escape is safe here, where it is not for a number field
+/// (see `escape_is_not_replayed`): the assistant consumes it as Cancel, so
+/// the settings window never sees it.
+#[derive(Debug, Default)]
+pub struct StepKeys {
+    /// Whether Enter and Escape were down last frame; `None` while
+    /// inactive, so a key already held when the assistant appears is not
+    /// taken as a press.
+    down: Option<[bool; 2]>,
+}
+
+impl StepKeys {
+    /// `VK_RETURN` and `VK_ESCAPE`, and the egui keys they become.
+    const KEYS: [(u16, egui::Key); 2] = [(0x0D, egui::Key::Enter), (0x1B, egui::Key::Escape)];
+
+    /// Appends this frame's Enter and Escape edges to `events` while `active`.
+    pub fn poll(&mut self, active: bool, events: &mut Vec<egui::Event>) {
+        self.poll_keys(active, events, is_key_down);
+    }
+
+    fn poll_keys(&mut self, active: bool, events: &mut Vec<egui::Event>, key_down: impl Fn(u16) -> bool) {
+        if !active {
+            self.down = None;
+            return;
+        }
+        let now = Self::KEYS.map(|(vk, _)| key_down(vk));
+        if let Some(before) = self.down {
+            for (((_, key), was_down), is_down) in Self::KEYS.into_iter().zip(before).zip(now) {
+                if is_down != was_down {
+                    events.push(egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: is_down,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+            }
+        }
+        self.down = Some(now);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn step_keys_replay_fresh_presses_only_while_active() {
+        let mut keys = StepKeys::default();
+        let mut events = Vec::new();
+        let enter = |vk: u16| vk == 0x0D;
+        keys.poll_keys(false, &mut events, enter);
+        keys.poll_keys(true, &mut events, enter);
+        assert!(events.is_empty(), "held as the assistant appeared: not a press");
+        keys.poll_keys(true, &mut events, |_| false);
+        keys.poll_keys(true, &mut events, |vk| vk == 0x1B);
+        let pressed: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                egui::Event::Key { key, pressed: true, .. } => Some(*key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pressed, vec![egui::Key::Escape]);
+        events.clear();
+        keys.poll_keys(false, &mut events, |vk| vk == 0x0D);
+        assert!(events.is_empty(), "inactive: the sim keeps its keys");
+    }
 
     /// Going inactive must drop the held state: a key still physically down
     /// when the field regains focus would otherwise never register again —

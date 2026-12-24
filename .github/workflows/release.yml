@@ -6,9 +6,14 @@
 #
 # The zip it produces is named for the tag (iracing-overlay-v0.6.5-windows-x64.zip)
 # and is the whole install: the two exes at the root with the
-# runtime asset folders (icons, logos) beside them, which is exactly the layout
-# `ui::find_asset_dir` resolves. Fonts and the tray icon are embedded at build
-# time and need no files.
+# runtime asset folders (icons, logos, flags, and the head-tracking models)
+# beside them, which is exactly the layout `ui::find_asset_dir` resolves.
+# Fonts and the tray icon are embedded at build time and need no files.
+#
+# `NPClient64.dll` — the TrackIR client iRacing loads for head tracking — must
+# sit beside race-overlay.exe: the overlay points the NaturalPoint registry
+# value at its own folder (see plans/head-tracking.md). The workspace build
+# produces it in target\release with the exes.
 #
 # It is built with `--no-default-features`, which compiles the first-run
 # license window out entirely: this zip starts straight into the overlay.
@@ -51,9 +56,9 @@ jobs:
         run: |
           $staging = "iracing-overlay"
           New-Item -ItemType Directory $staging | Out-Null
-          Copy-Item target\release\race-overlay.exe, target\release\race-launcher.exe $staging
+          Copy-Item target\release\race-overlay.exe, target\release\race-launcher.exe, target\release\NPClient64.dll $staging
           New-Item -ItemType Directory "$staging\assets" | Out-Null
-          Copy-Item -Recurse assets\icons, assets\logos, assets\flags "$staging\assets"
+          Copy-Item -Recurse assets\icons, assets\logos, assets\flags, assets\models "$staging\assets"
           Copy-Item config.toml, README.md, LICENSE $staging
           Compress-Archive -Path "$staging\*" -DestinationPath "$staging-${env:VERSION}-windows-x64.zip"
 

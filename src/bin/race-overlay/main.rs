@@ -22,6 +22,7 @@ mod app;
 mod config;
 mod demo;
 mod focus;
+mod head;
 mod input;
 mod iraceplan;
 #[cfg(feature = "licence")]
@@ -104,7 +105,50 @@ fn run_early_diagnostic() -> bool {
         dump_vars();
         return true;
     }
-    false
+    run_head_diagnostic()
+}
+
+/// Runs a head-tracking console diagnostic if one was asked for — see
+/// `head::diag` — and reports whether one ran.
+fn run_head_diagnostic() -> bool {
+    if std::env::args().any(|arg| arg == "--head-link-status") {
+        head::diag::link_status();
+        return true;
+    }
+    if let Some(axis) = std::env::args().find_map(|arg| arg.strip_prefix("--head-sweep=").map(str::to_owned)) {
+        head::diag::sweep(&axis);
+        return true;
+    }
+    if std::env::args().any(|arg| arg == "--head-bench") {
+        head::diag::bench();
+        return true;
+    }
+    if std::env::args().any(|arg| arg == "--head-cameras") {
+        head::diag::cameras();
+        return true;
+    }
+    if let Some(dir) =
+        std::env::args().find_map(|arg| arg.strip_prefix("--head-eval-eyes=").map(std::path::PathBuf::from))
+    {
+        head::eye_record::evaluate(&dir);
+        return true;
+    }
+    let dump = std::env::args().find_map(|arg| {
+        if arg == "--head-dump" {
+            Some(None)
+        } else {
+            arg.strip_prefix("--head-dump=").map(|seconds| Some(seconds.to_owned()))
+        }
+    });
+    let Some(seconds) = dump else {
+        return false;
+    };
+    let csv = std::env::args().find_map(|arg| arg.strip_prefix("--head-dump-csv=").map(std::path::PathBuf::from));
+    match head::diag::dump_seconds(seconds.as_deref()) {
+        Ok(seconds) => head::diag::dump(seconds, csv.as_deref()),
+        Err(message) => println!("error: {message}"),
+    }
+    true
 }
 
 /// Starts the ordinary overlay after no command-line diagnostic was selected.
@@ -207,6 +251,7 @@ fn start_overlay() {
         settings_page: demo_settings,
         screenshot,
         states: demo_states,
+        trace_text: std::env::args().any(|arg| arg == "--trace-text"),
     };
     egui_overlay::start(OverlayApp::new(rx, request_tx, config, demo, tray, launched_from));
 }
@@ -222,6 +267,12 @@ fn check_config() {
             );
             println!("Bound controls: {} / {}", config.binds.pairs().len(), input::Action::ALL.len());
             println!("Danger marks: {}", config.danger.len());
+            let link = head::link::inspect();
+            println!(
+                "Head tracking: {}; link {}",
+                if config.head.enabled { "on" } else { "off" },
+                if link.is_ready() { "in place" } else { "not in place (see --head-link-status)" }
+            );
         }
         Err(error) => {
             eprintln!("Settings could not be loaded: {error:#}");

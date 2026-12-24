@@ -1049,6 +1049,9 @@ impl BlackBox {
             Action::Prev => self.move_cursor(rows, -1),
             Action::Next => self.move_cursor(rows, 1),
             Action::Increment | Action::Decrement | Action::Toggle => {}
+            // Head tracking's, not the black box's: the app routes it before
+            // the box sees any action, so this arm is only for completeness.
+            Action::RecentreHead => return None,
         }
 
         let row = rows.get(self.cursor)?;

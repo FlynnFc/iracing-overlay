@@ -1,0 +1,20 @@
+The two eye models in this folder are Google MediaPipe models (Apache License
+2.0), redistributed unmodified in ONNX form. Each licence text is beside it.
+
+iris_landmark.onnx
+  MediaPipe Iris (iris_landmark.tflite), converted to ONNX (opset 11) by
+  PINTO0309's model zoo, entry 049_iris_landmark, archive
+  20_new_20211209/saved_model_64x64/model_float32.onnx from
+  https://s3.ap-northeast-2.wasabisys.com/pinto-model-zoo/049_iris_landmark/resources.tar.gz
+  (https://github.com/PINTO0309/PINTO_model_zoo/tree/main/049_iris_landmark).
+  SHA-256 e3c8ae73a21415e396688d655d5f1d9e1cb5a01b7ed19962de76c06458bfddcb
+  Licence: LICENSE-iris_landmark.txt (Apache 2.0, The TensorFlow Authors).
+
+face_landmarker.onnx
+  MediaPipe Face Landmarker's 478-point landmark network
+  (face_landmarks_detector.tflite), ported to ONNX (opset 17) by Yakhyokhuja
+  Valikhujaev: face_landmarker_Nx3x256x256.onnx from
+  https://github.com/yakhyo/mediapipe-face-mesh-onnx/releases/tag/weights
+  SHA-256 111795f8703cdeb6d0c68a9f3cc966a0f23f8786bb00f4577a11f461fc4276ac
+  Licence: LICENSE-face_landmarker.txt (Apache 2.0). The model and the mesh
+  topology originate from https://github.com/google-ai-edge/mediapipe.

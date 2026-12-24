@@ -1,0 +1,31 @@
+[package]
+name = "npclient"
+version = "0.1.0"
+edition = "2024"
+description = "The TrackIR client DLL iRacing loads, relaying Race Overlay head tracking from shared memory"
+license = "MIT"
+publish = false
+
+# The output must be called `NPClient64.dll`: that is the file name the sim
+# appends to the folder the NaturalPoint registry value names. Only a cdylib:
+# nothing links against this crate; its unit tests still run under
+# `cargo test`. No doctests, since rustdoc cannot link a cdylib.
+[lib]
+name = "NPClient64"
+crate-type = ["cdylib"]
+doctest = false
+
+[dependencies]
+head-link = { path = "../head-link" }
+# Only what the exports call: the shared-memory mapping, the tick clock the
+# heartbeat is compared against, and the opt-in debug output.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+] }
+
+[lints]
+workspace = true

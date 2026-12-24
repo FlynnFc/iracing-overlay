@@ -1,3 +1,15 @@
+# The root is both the `race-tools` package (the overlay and the launcher) and
+# the workspace root. The members are the head-tracking link: `head-link` is
+# the shared-memory contract both sides compile against, so the layout cannot
+# drift, and `npclient` is the `NPClient64.dll` iRacing loads — see
+# plans/head-tracking.md.
+[workspace]
+members = ["crates/head-link", "crates/npclient"]
+# Every member by default, so a bare `cargo build --release` at the root puts
+# both `race-overlay.exe` and `NPClient64.dll` in `target/release/`, and the
+# `cargo clippy` / `cargo test` CI runs hold the DLL to the same bar.
+default-members = [".", "crates/head-link", "crates/npclient"]
+
 [package]
 name = "race-tools"
 version = "0.1.0"
@@ -18,6 +30,7 @@ bundled-iraceplan = []
 
 [dependencies]
 anyhow = "1.0.103"
+head-link = { path = "crates/head-link" }
 chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
 serde_json = "1"
@@ -39,11 +52,39 @@ serde_yaml = "0.9"
 sysinfo = "0.38.4"
 toml = "1.1.2"
 tray-icon = "0.24"
+# Head tracking's landmark and face-detection models (OpenSeeFace, ONNX), run
+# by ONNX Runtime: 9.8 ms for the Accurate landmark model on one core against
+# tract-onnx's 38.7 ms, and the models' `com.microsoft.FusedConv` ops run
+# natively. pyke's prebuilt ONNX Runtime for x86_64-pc-windows-msvc links
+# statically, so the product stays one signed exe with no `onnxruntime.dll`
+# beside it (verified from an empty directory). Pinned to rc.11, the version
+# measured and proven to build here. `download-binaries` fetches that prebuilt
+# library at build time and needs a TLS backend: `tls-native` is SChannel,
+# like `reqwest` above. Off by default and unwanted: `copy-dylibs`, which
+# copies an unneeded 18 MB `DirectML.dll` into target/; `ndarray`; `tracing`.
+# See plans/head-tracking.md, Results.
+ort = { version = "=2.0.0-rc.11", default-features = false, features = ["std", "download-binaries", "tls-native"] }
 windows = { version = "0.62", features = [
+    # Head tracking's webcam: WinRT `MediaCapture` and `MediaFrameReader`,
+    # which decode the camera's MJPEG/NV12 to BGRA8 for us — see `head::capture`.
+    "Foundation",
+    "Graphics_Imaging",
+    "Media_Capture",
+    "Media_Capture_Frames",
+    "Media_Devices",
+    "Media_MediaProperties",
+    "Win32_System_WinRT",
+    # The head-tracking link's shared memory and its heartbeat clock, which
+    # must be the same `GetTickCount64` the DLL compares against.
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",
+    "Win32_Media_DirectShow",
+    "Win32_Media_KernelStreaming",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",
     "Win32_System_LibraryLoader",
     # Thread QoS (EcoQoS) so background threads prefer E-cores and yield to
@@ -52,14 +93,19 @@ windows = { version = "0.62", features = [
     "Win32_Security",
     "Win32_Security_Credentials",
     "Win32_System_Registry",
+    "Win32_System_Variant",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-# Lint configuration per M-STATIC-VERIFICATION.
-[lints.rust]
+# Lint configuration per M-STATIC-VERIFICATION, shared by every workspace
+# member so the DLL that runs inside the sim is held to the same bar.
+[lints]
+workspace = true
+
+[workspace.lints.rust]
 ambiguous_negative_literals = "warn"
 missing_debug_implementations = "warn"
 redundant_imports = "warn"
@@ -68,7 +114,7 @@ trivial_numeric_casts = "warn"
 unsafe_op_in_unsafe_fn = "warn"
 unused_lifetimes = "warn"
 
-[lints.clippy]
+[workspace.lints.clippy]
 cargo = { level = "warn", priority = -1 }
 complexity = { level = "warn", priority = -1 }
 correctness = { level = "warn", priority = -1 }
@@ -111,6 +157,12 @@ strip = true
 # here than build time. `panic = "abort"` is safe because nothing in this repo
 # catches an unwind — there is no `catch_unwind` and no `#[should_panic]` test —
 # and a panicking overlay has nothing useful to unwind to anyway.
+#
+# The same `panic = "abort"` is what the `TrackIR` client DLL needs: it runs
+# inside iRacing's process, and an unwind across its `extern "system"` exports
+# would be undefined behaviour. (Profiles are workspace-wide; per-package
+# overrides cannot set `panic`. Debug builds unwind, but Rust aborts on any
+# unwind reaching an `extern "system"` boundary regardless.)
 lto = "fat"
 codegen-units = 1
 panic = "abort"

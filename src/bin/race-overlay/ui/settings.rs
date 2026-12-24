@@ -24,7 +24,11 @@ use crate::config::{
     RadarConfig, RelativeConfig, STANDINGS_GAP_AUTO_SECONDS_RANGE, StandingsConfig, StandingsGapMode, SyncConfig,
     TyreBars,
 };
+use crate::head::calibrate::{self, Request};
+use crate::head::{HeadStatus, Preview};
 use crate::input::{Action, Actions};
+
+mod head;
 
 /// How long **Bind…** waits for a press before giving the row back.
 ///
@@ -45,6 +49,10 @@ const CONTROL_BG: Color32 = Color32::from_rgb(42, 47, 55);
 pub(super) const TEXT: Color32 = Color32::from_rgb(231, 235, 241);
 pub(super) const MUTED: Color32 = Color32::from_rgb(146, 156, 171);
 const EDGE: Color32 = Color32::from_rgba_premultiplied(16, 16, 16, 16);
+/// A control under the pointer, and a selected one: a step and two above
+/// `CONTROL_BG`, so a selection reads at a glance without a colour.
+const HOVER_FILL: Color32 = Color32::from_rgb(55, 62, 73);
+const SELECTED_FILL: Color32 = Color32::from_rgb(64, 73, 85);
 
 /// How far a panel may be scaled either way. Half size is still legible on a
 /// 4K screen; double is the most a triple-screen seating position has asked
@@ -107,6 +115,7 @@ enum Page {
     Logos,
     RadarBars,
     FasterClass,
+    HeadTracking,
     BlackBox,
     TeamSync,
     Binds,
@@ -114,13 +123,14 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::General,
         Self::BlackBox,
         Self::Relative,
         Self::Standings,
         Self::RadarBars,
         Self::FasterClass,
+        Self::HeadTracking,
         Self::Logos,
         Self::Binds,
         Self::TeamSync,
@@ -135,6 +145,7 @@ impl Page {
             Self::Logos => "Logos",
             Self::RadarBars => "Radar Bars",
             Self::FasterClass => "Faster Class",
+            Self::HeadTracking => "Head Tracking",
             Self::BlackBox => "Black Box",
             Self::TeamSync => "Team Sync",
             Self::Binds => "Controls",
@@ -150,6 +161,7 @@ impl Page {
             Self::Logos => "Choose how each manufacturer appears on track.",
             Self::RadarBars => "Tune your view of the space beside the car.",
             Self::FasterClass => "Know when quicker traffic is approaching.",
+            Self::HeadTracking => "Look into the corner with a webcam, and keep the view still when you don't.",
             Self::BlackBox => "Set your fuel strategy and pit information.",
             Self::TeamSync => "Keep your crew connected throughout the race.",
             Self::Binds => "Keep the controls you need within reach.",
@@ -165,6 +177,7 @@ impl Page {
             Self::Logos => "logos",
             Self::RadarBars => "radar-bars",
             Self::FasterClass => "faster-class",
+            Self::HeadTracking => "head-tracking",
             Self::BlackBox => "black-box",
             Self::TeamSync => "team-sync",
             Self::Binds => "binds",
@@ -191,6 +204,9 @@ pub struct SettingsWindow {
     /// The Launcher page's list and background work; the app asks it to
     /// write once the settings have settled.
     pub launcher: launcher_page::LauncherPage,
+    /// The Head Tracking page's own state: the setup assistant, the Feel
+    /// panel, a recentre counting down.
+    head: head::HeadUi,
 }
 
 impl SettingsWindow {
@@ -214,18 +230,50 @@ impl SettingsWindow {
             Page::Standings => Some(crate::tray::Panel::Standings),
             Page::RadarBars => Some(crate::tray::Panel::RadarBars),
             Page::FasterClass => Some(crate::tray::Panel::FasterClass),
+            Page::HeadTracking => Some(crate::tray::Panel::HeadTracking),
             _ => None,
         }
     }
 
+    /// Whether the head-tracking preview should be made: only while its page
+    /// shows its Content tab, where the dots sit beside the status, so no
+    /// frame is ever copied otherwise.
+    pub fn wants_head_preview(&self) -> bool {
+        self.open && self.page == Page::HeadTracking && self.head.content_shown()
+    }
+
+    /// Whether the Head Tracking page's setup assistant is at its eyes'
+    /// steps — Follow the dot, Check — so the app should have the eyes read
+    /// and draw the gaze marker whatever the settings say.
+    pub fn wants_head_eyes(&self) -> bool {
+        self.open && self.page == Page::HeadTracking && self.head.wants_eyes()
+    }
+
+    /// Whether the Head Tracking page's setup assistant is on screen, so the
+    /// app should hand it Enter and Escape — see `input::typed::StepKeys`.
+    pub fn wants_step_keys(&self) -> bool {
+        self.open && self.page == Page::HeadTracking && self.head.assistant_shown()
+    }
+
     /// Opens a settings page for a demo preview without changing configuration.
     /// Unknown names leave the existing window state untouched.
+    ///
+    /// The Head Tracking page also takes `feel` (the front page with Feel
+    /// open) and `setup-1` to `setup-8` (the setup assistant at that step),
+    /// both on its Content tab.
     pub fn open_demo_page(&mut self, name: &str) -> bool {
         let (name, section) = name.split_once('/').unwrap_or((name, "layout"));
         let tab = match section {
             "layout" => PanelTab::Layout,
             "content" => PanelTab::Content,
             "columns" | "pages" => PanelTab::Columns,
+            _ if name == Page::HeadTracking.slug() => match head::HeadUi::demo(section, Instant::now()) {
+                Some(head) => {
+                    self.head = head;
+                    PanelTab::Content
+                }
+                None => return false,
+            },
             _ => return false,
         };
         let Some(page) = Page::ALL.into_iter().find(|page| page.slug() == name) else {
@@ -252,8 +300,47 @@ pub enum HostStatus {
     Failed { error: String },
 }
 
+/// What the app reports for the Head Tracking page — the app owns the
+/// tracker and the link, this window only describes them.
+#[derive(Debug, Default)]
+pub struct HeadPage {
+    /// The tracker's status, once head tracking has started.
+    pub status: Option<HeadStatus>,
+    /// The registry link as of the last install, repair or release.
+    pub link: crate::head::link::LinkReport,
+    /// Whether the sim is running.
+    pub sim_running: bool,
+    /// The link was put in place while the sim was running, so the sim
+    /// needs a restart to load it.
+    pub restart_sim: bool,
+    /// The latest preview frame, while one is wanted.
+    pub preview: Option<std::sync::Arc<Preview>>,
+    /// The calibration capture under way, the looks captured and the last
+    /// result.
+    pub calibration: calibrate::View,
+    /// The eyes' calibration dots: the capture under way and those recorded.
+    pub dots: crate::head::gaze_fit::DotsView,
+    /// The last fit of the eyes' leave-one-out check, once one was made this
+    /// session.
+    pub eyes_check: Option<crate::head::gaze_fit::Check>,
+    /// Where the eye recording goes while it is on: the session's folder
+    /// once one has started, else the folder sessions are made in.
+    pub recording: Option<std::path::PathBuf>,
+}
+
+/// Everything the window reports that the app, not the config, knows.
+#[derive(Debug, Clone, Copy)]
+pub struct Readouts<'a> {
+    pub host: &'a HostStatus,
+    pub head: &'a HeadPage,
+}
+
 /// What a frame of the window did to the config.
 #[derive(Debug, Clone, Copy, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a separate one-frame request from a different button, not a state"
+)]
 pub struct Outcome {
     /// Something in the config changed this frame, so a write is due once
     /// the values settle.
@@ -263,6 +350,14 @@ pub struct Outcome {
     pub reset_positions: bool,
     /// A button requested a clipboard read; the window backend performs it.
     pub paste: Option<SyncPaste>,
+    /// **Recentre** on the Head Tracking page was pressed.
+    pub recentre_head: bool,
+    /// **Repair link** was pressed.
+    pub repair_head_link: bool,
+    /// **Open camera privacy settings** was pressed.
+    pub camera_privacy: bool,
+    /// A Calibrate button was pressed: a capture, a cancel, or a reset.
+    pub calibrate: Option<Request>,
 }
 
 /// Team-sync field targeted by an explicit Paste button.
@@ -287,7 +382,7 @@ pub fn draw(
     actions: &Actions,
     now: Instant,
     watching: bool,
-    host: &HostStatus,
+    readouts: &Readouts<'_>,
 ) -> Outcome {
     let mut outcome = Outcome::default();
     if !window.open {
@@ -412,7 +507,9 @@ pub fn draw(
                             let tab = match window.page {
                                 Page::Relative | Page::Standings => panel_tabs(ui, window.page.slug(), Some("Columns")),
                                 Page::BlackBox => panel_tabs(ui, window.page.slug(), Some("Pages")),
-                                Page::RadarBars | Page::FasterClass => panel_tabs(ui, window.page.slug(), None),
+                                Page::RadarBars | Page::FasterClass | Page::HeadTracking => {
+                                    panel_tabs(ui, window.page.slug(), None)
+                                }
                                 _ => PanelTab::Layout,
                             };
                             // Each page owns its scroll position. The fixed viewport keeps
@@ -432,8 +529,16 @@ pub fn draw(
                                             Page::Logos => logos_page(ui, &mut config.logos, window),
                                             Page::RadarBars => radar(ui, &mut config.radar, tab),
                                             Page::FasterClass => faster_class(ui, &mut config.faster_class, tab),
+                                            Page::HeadTracking => head::page(
+                                                ui,
+                                                &mut config.head,
+                                                tab,
+                                                &mut window.head,
+                                                readouts.head,
+                                                now,
+                                            ),
                                             Page::BlackBox => black_box(ui, config, tab),
-                                            Page::TeamSync => team_sync(ui, &mut config.sync, host),
+                                            Page::TeamSync => team_sync(ui, &mut config.sync, readouts.host),
                                             Page::Binds => binds(ui, config, window, actions, now),
                                             Page::Launcher => launcher_page::draw(ui, &mut window.launcher, now),
                                         })
@@ -441,6 +546,10 @@ pub fn draw(
                                     outcome.changed |= page_outcome.changed;
                                     outcome.reset_positions |= page_outcome.reset_positions;
                                     outcome.paste = page_outcome.paste.or(outcome.paste);
+                                    outcome.recentre_head |= page_outcome.recentre_head;
+                                    outcome.repair_head_link |= page_outcome.repair_head_link;
+                                    outcome.camera_privacy |= page_outcome.camera_privacy;
+                                    outcome.calibrate = page_outcome.calibrate.or(outcome.calibrate);
                                 });
                         });
                     });
@@ -480,7 +589,7 @@ pub(super) fn settings_style(ui: &mut Ui) {
     visuals.faint_bg_color = Color32::from_white_alpha(4);
     visuals.code_bg_color = WINDOW_BG;
     visuals.slider_trailing_fill = true;
-    visuals.selection.bg_fill = Color32::from_rgb(64, 73, 85);
+    visuals.selection.bg_fill = SELECTED_FILL;
     visuals.selection.stroke = Stroke::new(1.0, TEXT);
     for widget in [
         &mut visuals.widgets.noninteractive,
@@ -498,7 +607,7 @@ pub(super) fn settings_style(ui: &mut Ui) {
     }
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, EDGE);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(55, 62, 73);
+    visuals.widgets.hovered.bg_fill = HOVER_FILL;
     visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_white_alpha(45));
     visuals.widgets.active.bg_fill = Color32::from_rgb(69, 79, 93);
@@ -508,7 +617,7 @@ pub(super) fn settings_style(ui: &mut Ui) {
 fn navigation_item(ui: &mut Ui, page: Page, selected: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
     if selected || response.hovered() {
-        ui.painter().rect_filled(rect, 6.0, if selected { Color32::from_rgb(64, 73, 85) } else { CONTROL_BG });
+        ui.painter().rect_filled(rect, 6.0, if selected { SELECTED_FILL } else { CONTROL_BG });
     }
     let inset = if page == Page::Relative { 26.0 } else { 12.0 };
     ui.painter().text(
@@ -544,8 +653,17 @@ fn general(ui: &mut Ui, config: &mut OverlayConfig, watching: bool, window: &mut
         );
     });
     section_label(ui, "YOUR WIDGETS");
-    let enabled = crate::tray::Panel::ALL.into_iter().filter(|panel| config.panel_visible(*panel)).count();
-    ui.small(format!("{enabled} of 5 enabled. Configure a widget to preview it on its own."));
+    // Counts the ticks below: the chip's tick is its own switch, whether or
+    // not head tracking is on to show it.
+    let enabled = crate::tray::Panel::ALL
+        .into_iter()
+        .filter(|panel| match panel {
+            crate::tray::Panel::HeadTracking => config.head.show_status,
+            _ => config.panel_visible(*panel),
+        })
+        .count();
+    let total = crate::tray::Panel::ALL.len();
+    ui.small(format!("{enabled} of {total} enabled. Configure a widget to preview it on its own."));
     for panel in crate::tray::Panel::ALL {
         ui.push_id(panel.label(), |ui| {
             egui::Frame::none().fill(WINDOW_BG).rounding(6.0).inner_margin(8.0).show(ui, |ui| {
@@ -559,6 +677,7 @@ fn general(ui: &mut Ui, config: &mut OverlayConfig, watching: bool, window: &mut
                                 crate::tray::Panel::Standings => Page::Standings,
                                 crate::tray::Panel::RadarBars => Page::RadarBars,
                                 crate::tray::Panel::FasterClass => Page::FasterClass,
+                                crate::tray::Panel::HeadTracking => Page::HeadTracking,
                             };
                         }
                     });

@@ -866,6 +866,49 @@ pub enum Seat {
     Spectating(Arc<str>),
 }
 
+/// The player's own car in motion, each `None` where the session does not
+/// publish it.
+///
+/// Read for one thing: head tracking's eyes re-zero their fitted centre
+/// while the car is on a straight, where a driver looks at the road ahead —
+/// see [`PlayerMotion::on_a_straight`] and `head::gaze_fit::Rezero`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PlayerMotion {
+    /// Ground speed, in metres per second (`Speed`).
+    pub speed_mps: Option<f32>,
+    /// The steering wheel's angle, in radians (`SteeringWheelAngle`).
+    pub steering_rad: Option<f32>,
+    /// Lateral acceleration, in metres per second squared (`LatAccel`).
+    pub lat_accel_mps2: Option<f32>,
+}
+
+/// Faster than this, in metres per second — 90 km/h — a straight is a
+/// straight, not a pit lane or a hairpin's exit.
+const STRAIGHT_MIN_SPEED_MPS: f32 = 25.0;
+
+/// Within this of straight ahead, in radians — about 3° at the wheel, under
+/// the correction a car needs on a bumpy straight.
+const STRAIGHT_MAX_STEERING_RAD: f32 = 0.05;
+
+/// Under this lateral acceleration, in metres per second squared — about
+/// 0.15 g, less than any corner taken at speed.
+const STRAIGHT_MAX_LAT_ACCEL_MPS2: f32 = 1.5;
+
+impl PlayerMotion {
+    /// Whether the car is on a straight: speed up, no steering, no lateral g.
+    /// Any value missing is "no".
+    #[must_use]
+    pub fn on_a_straight(&self) -> bool {
+        let (Some(speed), Some(steering), Some(lateral)) = (self.speed_mps, self.steering_rad, self.lat_accel_mps2)
+        else {
+            return false;
+        };
+        speed > STRAIGHT_MIN_SPEED_MPS
+            && steering.abs() < STRAIGHT_MAX_STEERING_RAD
+            && lateral.abs() < STRAIGHT_MAX_LAT_ACCEL_MPS2
+    }
+}
+
 /// One telemetry tick's worth of data, ready for the UI to render.
 #[derive(Debug, Clone)]
 pub struct TelemetrySnapshot {
@@ -927,6 +970,9 @@ pub struct TelemetrySnapshot {
     /// `app`'s decision, and a session that doesn't publish the variable
     /// reports `false` — the state the overlay already assumed.
     pub in_garage: bool,
+    /// The player's own car in motion: speed, steering and lateral g — see
+    /// [`PlayerMotion`].
+    pub motion: PlayerMotion,
     /// Where the player is relative to the focus car; see [`Seat`].
     pub seat: Seat,
     /// Who and which session this is, for team sync; see [`SessionIdentity`].
@@ -1031,5 +1077,16 @@ mod tests {
     #[test]
     fn track_location_falls_back_to_not_in_world_for_unknown_values() {
         assert_eq!(track_location_from_raw(99), TrackLocation::NotInWorld);
+    }
+
+    #[test]
+    fn a_straight_is_speed_without_steering_or_lateral_g() {
+        let flat_out = PlayerMotion { speed_mps: Some(60.0), steering_rad: Some(0.01), lat_accel_mps2: Some(-0.4) };
+        assert!(flat_out.on_a_straight());
+        assert!(!PlayerMotion { steering_rad: Some(-0.2), ..flat_out }.on_a_straight(), "a kink");
+        assert!(!PlayerMotion { lat_accel_mps2: Some(9.0), ..flat_out }.on_a_straight(), "a sweeper");
+        assert!(!PlayerMotion { speed_mps: Some(16.0), ..flat_out }.on_a_straight(), "the pit lane");
+        assert!(!PlayerMotion { lat_accel_mps2: None, ..flat_out }.on_a_straight(), "not published");
+        assert!(!PlayerMotion::default().on_a_straight());
     }
 }
